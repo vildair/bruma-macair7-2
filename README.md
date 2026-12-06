@@ -84,15 +84,6 @@ every file it changes, `--dry-run` shows the steps first and
 `--disable hibernate-setup` undoes it. `LID_SLEEP` and `HIBERNATE_DELAY` in
 `/etc/bruma.conf` change what the lid does and when it hibernates.
 
-To read it before running it:
-
-```sh
-curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma
-less bruma
-bash bruma --dry-run   # shows what it would do
-bash bruma
-```
-
 ## License
 
 GPL-3.0-only (see [`LICENSE`](LICENSE)). The FaceTime HD camera firmware
