@@ -68,7 +68,7 @@ for the whole run; without it those checks are reported as unconfirmed.
 ### Hibernation
 
 Closing the lid suspends and, after one hour on battery (`HIBERNATE_DELAY` in
-`/etc/macbook-air.conf`, e.g. `30min`), hibernates. If the
+`/etc/bruma.conf`, e.g. `30min`), hibernates. If the
 system already has a disk swap with `resume=`, nothing else is needed. If it
 has none, the lid only suspends until you run:
 
@@ -82,7 +82,7 @@ subvolume, left out of snapshots; otherwise `/swapfile`), adds it to
 and the resume hook to the initramfs (mkinitcpio or dracut). It backs up
 every file it changes, `--dry-run` shows the steps first and
 `--disable hibernate-setup` undoes it. `LID_SLEEP` and `HIBERNATE_DELAY` in
-`/etc/macbook-air.conf` change what the lid does and when it hibernates.
+`/etc/bruma.conf` change what the lid does and when it hibernates.
 
 To read it before running it:
 
