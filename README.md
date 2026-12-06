@@ -44,7 +44,31 @@ applies to btrfs.
 | `packages/aur.tsv` | AUR packages it needs (mbpfan, facetimehd), pinned to a commit |
 | `tools/macbook-files.sh` | Generates `files/` from `macbook-air-arch-setup` |
 
-## Installation (to do)
+## Quick install
+
+On the MacBook, as your normal user (not root: the script asks for the
+password when it needs it):
+
+```sh
+curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/packages/bruma-macbook/files/usr/local/bin/macbook-air-arch-setup && bash macbook-air-arch-setup
+```
+
+It downloads `macbook-air-arch-setup` to the current folder and runs it: it
+detects the hardware, shows a menu with the components and only applies what
+is missing. Run it again later with `--status` or `--verify`.
+Closing the lid suspends and, after one hour on battery, hibernates; without
+a disk swap it only suspends (`LID_SLEEP` in `/etc/macbook-air.conf` changes it).
+
+To read it before running it:
+
+```sh
+curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/packages/bruma-macbook/files/usr/local/bin/macbook-air-arch-setup
+less macbook-air-arch-setup
+bash macbook-air-arch-setup --dry-run   # shows what it would do
+bash macbook-air-arch-setup
+```
+
+## Package install (to do)
 
 The package does not do everything. An install step is still missing that will:
 
