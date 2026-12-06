@@ -34,9 +34,9 @@ the tweaks.
 - A boot loader where you can add kernel parameters (the script handles
   limine, GRUB, systemd-boot and rEFInd).
 - For hibernation: a disk swap at least as large as RAM, with `resume=` on
-  the kernel command line. If you do not have one, `--enable hibernate-setup`
-  creates it (see [Hibernation](#hibernation)); without it the lid only
-  suspends.
+  the kernel command line, and `mkinitcpio` or `dracut` as the initramfs
+  generator. If you do not have that, `--enable hibernate-setup` sets it up
+  (see [Hibernation](#hibernation)); without it the lid only suspends.
 
 Everything else is installed by the script itself, from the official
 repositories and, for `mbpfan`, `facetimehd-dkms` and `facetimehd-firmware`,
@@ -67,15 +67,24 @@ Run these from the folder where you downloaded it (`bash bruma ...`):
 | `--status` | Detected hardware and the state of every component (`--json` for scripts). |
 | `--enable A,B` / `--disable A,B` | Turns components on or off. Your choice is remembered; disabling undoes that component. |
 | `--auto` | No menu and no questions: applies the saved selection or the defaults. |
-| `--verify` | After rebooting: checks that what was configured is active and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. |
+| `--debug` | Adds a full trace of every command to the log (same as `BRUMA_DEBUG=1`). Combine it with any other option. |
+| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. |
 | `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. |
 | `--revert` | Removes everything the script installed (it keeps the WiFi configuration unless you add `--revert-wifi`, because without it you have no WiFi after rebooting). |
 
 Whatever needs root, the script asks for your password once and keeps it for
 the whole run; without it those checks are shown as unconfirmed. Before
 changing anything it takes a snapper or Timeshift snapshot if there is one,
-and it backs up every file it modifies (`/var/backups/bruma`). The log of
-every run is in `~/.local/state/bruma`.
+and it backs up every file it modifies (`/var/backups/bruma`).
+
+## If something fails
+
+Every run writes a log to `~/.local/state/bruma/run-DATE.log` (the last 20
+are kept). It holds the system details, every command with its output and
+exit code and, when something fails, the exact command, the line and the call
+stack. When a run ends with errors the script prints the path of the log. To
+report a failure, attach that file (run again with `--debug` for a full
+trace). It contains no host name or user name.
 
 ## Components
 
@@ -97,7 +106,7 @@ every run is in `~/.local/state/bruma`.
 | `btrfs-scrub`, `smart`, `turbostat` | Monthly btrfs scrub; SSD health in `--status`; C-state report in `--verify`. |
 | `camera-off` (off) | Removes the camera from the bus. **The camera stops working.** |
 | `lts` (off) | Installs a fallback LTS kernel. |
-| `hibernate-setup` (off) | Creates the swapfile and `resume=` for hibernation. |
+| `hibernate-setup` (off) | `resume=` and the initramfs hook for hibernation; creates the swapfile if there is no swap. |
 | `undervolt` (off) | CPU/cache -40 mV, GPU -20 mV. Experimental. |
 | `mitigations` (off) | `mitigations=off`: faster, **less secure**. |
 | `hardening` (off) | Security sysctl: restricts BPF, kernel pointers and dmesg. |
@@ -108,19 +117,30 @@ every run is in `~/.local/state/bruma`.
 ## Hibernation
 
 Closing the lid suspends and, after one hour on battery, hibernates. If the
-system already has a disk swap with `resume=`, nothing else is needed. If it
-has none, the lid only suspends until you run:
+system already has a disk swap with `resume=`, nothing else is needed.
+Otherwise the lid only suspends until you run:
 
 ```sh
 bash bruma --enable hibernate-setup
 ```
 
-This creates a swapfile as large as RAM (on btrfs in its own `/swap`
-subvolume, left out of snapshots; otherwise `/swapfile`), adds it to
-`/etc/fstab`, adds `resume=` and `resume_offset=` to the kernel command line
-and the resume hook to the initramfs (mkinitcpio or dracut). It backs up
-every file it changes, `--dry-run` shows the steps first and
-`--disable hibernate-setup` undoes it.
+- **A swap is already active** (partition or swapfile, at least as large as
+  RAM) but without `resume=`: the script uses it as it is. It only adds
+  `resume=` (and `resume_offset=` for a swapfile) and the resume hook to the
+  initramfs (`mkinitcpio` or `dracut`); it creates and deletes nothing, and
+  `--disable` leaves the swap alone.
+- **There is no disk swap:** it creates a swapfile as large as RAM (on btrfs
+  in its own `/swap` subvolume, left out of snapshots; otherwise `/swapfile`),
+  adds it to `/etc/fstab` and does the same as above. The hook goes after the
+  unlock hooks (`encrypt`, `lvm2`...) and before `filesystems`.
+
+It backs up every file it changes, `--dry-run` shows the steps first and
+`--disable hibernate-setup` undoes it. If something is not safe it refuses
+and changes nothing, saying why: an unknown boot loader or an initramfs
+generator other than `mkinitcpio`/`dracut`, a root filesystem other than
+btrfs, ext4 or xfs, btrfs spread over several devices, a swap smaller than RAM,
+an encrypted swap with a random key, or a swap in `/etc/fstab` that is not
+active.
 
 ## Configuration
 
