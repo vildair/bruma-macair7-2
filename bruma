@@ -476,8 +476,14 @@ Flags:
   --revert           Removes what the script added (does not uninstall packages).
   --revert-wifi      With --revert, also removes the WiFi configuration.
   --force            Carries on even if the machine is not a MacBookAir7,2/Broadwell.
+  --debug            Full trace (bash -x) of every command into the log (same as BRUMA_DEBUG=1).
   --version          Version.
   -h, --help         This help.
+
+Log: every run writes ~/.local/state/bruma/run-DATE.log (the last 20 are kept)
+with the commands, their output, the system details and, if something fails,
+the exact command, line and call stack. To report a failure, attach that file
+(add --debug for a full trace). It holds no hostname or user name.
 EOF
 }
 
@@ -496,6 +502,7 @@ parse_args() {
         esac
         case "$1" in
             --dry-run)       DRY_RUN=1 ;;
+            --debug)         DEBUG=1 ;;
             --diff)          SHOW_DIFF=1 ;;
             --auto|--yes|-y) AUTO=1 ;;
             --force)         FORCE=1 ;;
@@ -712,6 +719,83 @@ err()   { printf '%s %s\n' "${C_RED}error${C_END}" "$*" | tee -a "$LOG_FILE" >&2
 detail(){ printf '%s\n' "${C_DIM}      $*${C_END}" | _out; }
 die()   { err "$*"; exit 1; }
 
+# --- diagnostics: everything that goes wrong leaves a trace in the log ----------
+DEBUG=${BRUMA_DEBUG:-0}
+ARGS_LOGGED=""
+CUR_CTX="startup"          # phase/component being run (for the log)
+BRUMA_IN_TRAP=0
+# Writes a line to the log only (not to the screen).
+logonly() { printf '%s\n' "$*" >>"$LOG_FILE" 2>/dev/null || true; }
+# ERR trap: a command failed in a place where set -e aborts. Records file/line,
+# the exact command, the exit code, what was running and the call stack.
+bruma_on_err() {
+    [ "$BRUMA_IN_TRAP" -eq 0 ] || return 0
+    # The ( ... ) of a component that already reported its own failure.
+    case "$2" in "("*) return 0 ;; esac
+    BRUMA_IN_TRAP=1
+    local xt=0
+    case $- in *x*) xt=1; set +x ;; esac
+    local rc="$1" cmd="$2" line="$3" i st=""
+    for ((i = 1; i < ${#FUNCNAME[@]}; i++)); do
+        st="$st"$'\n'"        at ${FUNCNAME[$i]}() line ${BASH_LINENO[$((i - 1))]}"
+    done
+    logonly "!! command returned $rc while: $CUR_CTX (if the run then stops, this is the cause; otherwise it was handled)"
+    logonly "   command: $cmd"
+    logonly "   $SCRIPT_NAME line $line${st}"
+    [ -z "${RUN_DIR:-}" ] || printf 'code %s: %s (line %s, %s)\n' "$rc" "$cmd" "$line" "$CUR_CTX" >"$RUN_DIR/last_err" 2>/dev/null || true
+    BRUMA_IN_TRAP=0
+    [ "$xt" -eq 0 ] || set -x
+    return 0
+}
+bruma_trap_err() { trap 'bruma_on_err "$?" "$BASH_COMMAND" "$LINENO"' ERR; }
+# EXIT trap: cleanup and, if the run ended badly, where the log is.
+bruma_on_exit() {
+    local rc=$?
+    trap - ERR
+    if [ "$rc" -ne 0 ]; then
+        logonly "!! exit code $rc (while: $CUR_CTX)"
+        [ -z "${RUN_DIR:-}" ] || [ ! -s "$RUN_DIR/last_err" ] || logonly "!! last command that returned non-zero: $(cat "$RUN_DIR/last_err")"
+        if [ "$LOG_FILE" != /dev/null ] && [ "$rc" -ne 2 ] && [ -z "${BRUMA_LOG_SHOWN:-}" ]; then
+            printf '%s\n' "${C_YEL}log:${C_END} $LOG_FILE" >&2
+            printf '%s\n' "     to report the failure, attach that file (it holds the commands, their output and the system details; no hostname or user name)" >&2
+        fi
+    fi
+    [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"
+    [ -z "${SUDO_KEEPALIVE_PID:-}" ] || kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    return "$rc"
+}
+# System details at the start of every log. No hostname, user name or
+# environment; only what helps to find a problem.
+log_diagnostics() {
+    {
+        echo "=== bruma $SCRIPT_VERSION diagnostics $(date '+%F %T %z')"
+        echo "args: $ARGS_LOGGED"
+        echo "bash: $BASH_VERSION"
+        echo "kernel: $(uname -srm 2>&1)"
+        local v
+        for v in "btrfs --version" "mkinitcpio -V" "limine --version" "systemctl --version" "sudo -V" "pacman -V" "dracut --version" "grub-install --version" "bootctl --version"; do
+            command -v "${v%% *}" >/dev/null 2>&1 && printf '%s: %s\n' "${v%% *}" "$($v 2>&1 | head -n1)"
+        done
+        echo "cmdline: $(cat /proc/cmdline 2>&1)"
+        if declare -F hib_mkinitcpio_hooks >/dev/null; then echo "mkinitcpio HOOKS in use: $(hib_mkinitcpio_hooks 2>&1)"; fi
+        ls -1 /etc/mkinitcpio.conf.d 2>/dev/null | sed 's/^/mkinitcpio.conf.d: /'
+        echo "--- findmnt / /boot"
+        findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS / 2>&1
+        findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /boot 2>&1
+        echo "--- lsblk"
+        lsblk -o NAME,TYPE,FSTYPE,SIZE,MOUNTPOINTS 2>&1
+        echo "--- df"
+        df -h / /boot /swap 2>&1
+        echo "--- swap"
+        swapon --show 2>&1
+        zramctl 2>&1
+        command -v snapper >/dev/null 2>&1 && echo "snapper: installed"
+        echo "--- uptime/power"
+        cat /sys/power/state /sys/power/disk 2>&1
+        echo "=== end of diagnostics"
+    } >>"$LOG_FILE" 2>&1 || true
+}
+
 CHANGED=0
 FAILED=()
 RUN_DIR=""
@@ -720,13 +804,23 @@ RUN_DIR=""
 # and the temporary directory of the run.
 init_runtime() {
     RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bruma.XXXXXX")"
-    trap 'rm -rf "$RUN_DIR"; [ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null' EXIT
+    trap bruma_on_exit EXIT
     if mkdir -p "$LOG_DIR" 2>/dev/null && [ -w "$LOG_DIR" ]; then
         LOG_FILE="$LOG_DIR/run-$(date +%Y%m%d-%H%M%S).log"
         : >"$LOG_FILE"
         rotate_logs
     else
         LOG_FILE="$RUN_DIR/run.log"
+    fi
+    set -E
+    bruma_trap_err
+    log_diagnostics
+    if [ "$DEBUG" = 1 ]; then
+        # Full trace of every command into the log.
+        exec {BASH_XTRACEFD}>>"$LOG_FILE"
+        PS4='+ ${BASH_SOURCE##*/}:${LINENO}:${FUNCNAME[0]:-main}: '
+        set -x
+        logonly "=== debug trace on (bash -x)"
     fi
 }
 
@@ -856,6 +950,8 @@ should_run() {
 run_phase() {
     local id="$1" fn="$2" rc=0
     should_run "$id" || return 0
+    CUR_CTX="phase $id"
+    logonly "--- phase $id"
     set +e
     ( set -e; "$fn" )
     rc=$?
@@ -863,6 +959,8 @@ run_phase() {
     if [ "$rc" -ne 0 ]; then
         FAILED+=("$id")
         warn "phase $id (${PHASE_LABEL[$id]}) failed (code $rc); carrying on with the rest"
+        [ ! -s "$RUN_DIR/last_err" ] || detail "last failed command: $(cat "$RUN_DIR/last_err")"
+        detail "full details: $LOG_FILE"
     fi
     return 0
 }
@@ -1020,15 +1118,29 @@ run_cmd() {
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '%s %s\n' "${C_DIM}[dry-run]${C_END}" "$*" | tee -a "$LOG_FILE" >&2
     else
-        "$@" >>"$LOG_FILE" 2>&1 || die "failed: $* (see $LOG_FILE)"
+        run_logged "$@"
     fi
+}
+
+# Runs a command with its output in the log; on failure shows the command,
+# its code and the last lines of its output.
+run_logged() {
+    local out rc=0
+    logonly "\$ $*"
+    out="$("$@" 2>&1)" || rc=$?
+    [ -z "$out" ] || logonly "$out"
+    logonly "  -> exit code $rc"
+    [ "$rc" -eq 0 ] && return 0
+    err "failed (code $rc): $*"
+    [ -z "$out" ] || printf '%s\n' "$out" | tail -n 8 | sed 's/^/        /' >&2
+    die "see $LOG_FILE"
 }
 
 run_sudo() {
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '%s sudo %s\n' "${C_DIM}[dry-run]${C_END}" "$*" | tee -a "$LOG_FILE" >&2
     else
-        "${SUDO_CMD[@]}" "$@" >>"$LOG_FILE" 2>&1 || die "failed: sudo $* (see $LOG_FILE)"
+        run_logged "${SUDO_CMD[@]}" "$@"
     fi
 }
 
@@ -3296,6 +3408,8 @@ comp_after_change() {
 
 run_component() {
     local id="$1" rc=0
+    CUR_CTX="component $id"
+    rm -f "$RUN_DIR/last_err"
     set +e
     (
         set -e
@@ -3326,12 +3440,16 @@ run_component() {
     if [ "$rc" -ne 0 ]; then
         FAILED+=("$id")
         warn "component $id failed (code $rc); carrying on"
+        [ ! -s "$RUN_DIR/last_err" ] || detail "last failed command: $(cat "$RUN_DIR/last_err")"
+        detail "full details: $LOG_FILE"
     fi
     return 0
 }
 
 revert_component() {
     local id="$1" rc=0
+    CUR_CTX="revert $id"
+    rm -f "$RUN_DIR/last_err"
     set +e
     (
         set -e
@@ -3791,7 +3909,8 @@ verify_boot() {
 # Last explicit test (--verify --test-sleep), one line per kind:
 #   <kind> <epoch> <OK|FAIL> <kernel> <detail>
 SLEEP_TEST_STATE="$STATE_DIR/sleep-tests"
-sleep_state_get() { [ -r "$SLEEP_TEST_STATE" ] && awk -v k="$1" '$1 == k { l = $0 } END { if (l) print l }' "$SLEEP_TEST_STATE"; }
+# Always succeeds (empty if there is nothing): used inside $( ) under set -e.
+sleep_state_get() { if [ -r "$SLEEP_TEST_STATE" ]; then awk -v k="$1" '$1 == k { l = $0 } END { if (l) print l }' "$SLEEP_TEST_STATE"; fi; return 0; }
 sleep_state_put() {
     local kind="$1" res="$2" detail="$3" tmp
     tmp="$(mktemp)"
@@ -6251,7 +6370,7 @@ comp_apply_hibernate_setup() {
     local f dir fs gib subvol=0 fstab=0 hook="" params v
     HIB_IN_ERR=0
     set -E
-    trap 'hib_on_err "$BASH_COMMAND" "$LINENO"' ERR
+    trap 'bruma_on_err "$?" "$BASH_COMMAND" "$LINENO"; hib_on_err "$BASH_COMMAND" "$LINENO"' ERR
     f="$(hib_swapfile_path)"; dir="${f%/*}"; [ -n "$dir" ] || dir=/
     fs="$(findmnt -no FSTYPE / 2>/dev/null)"
     gib="$(hib_ram_gib)"
@@ -6282,11 +6401,11 @@ comp_apply_hibernate_setup() {
         avail="$(df -k --output=avail "$( [ -d "$dir" ] && echo "$dir" || echo / )" 2>/dev/null | awk 'NR == 2 { print int($1 / 1048576) }')"
         if [ -n "$avail" ] && [ "$avail" -lt $((gib + 2)) ]; then
             err "not enough free space for a ${gib} GiB swapfile (${avail} GiB free)"
-            trap - ERR
+            bruma_trap_err
             return 1
         fi
         if [ "$fs" = btrfs ]; then
-            command -v btrfs >/dev/null 2>&1 || { err "hibernate-setup needs btrfs-progs"; trap - ERR; return 1; }
+            command -v btrfs >/dev/null 2>&1 || { err "hibernate-setup needs btrfs-progs"; bruma_trap_err; return 1; }
             if [ ! -d "$dir" ]; then
                 hib_run btrfs subvolume create "$dir"
                 subvol=1
@@ -6326,7 +6445,7 @@ comp_apply_hibernate_setup() {
                 cur="$(hib_mkinitcpio_hooks)"
                 newh="$(hib_hooks_with_resume "$cur")" || {
                     err "could not place the resume hook: HOOKS ($cur) has neither filesystems nor udev; add it by hand"
-                    trap - ERR
+                    bruma_trap_err
                     comp_revert_hibernate_setup || true
                     return 1
                 }
@@ -6347,7 +6466,7 @@ HOOKS=($newh)"
                     if cmp -s "$tmp" "$MKINITCPIO_CONF"; then
                         rm -f "$tmp"
                         err "could not add the resume hook to $MKINITCPIO_CONF (HOOKS on several lines?): add it by hand"
-                        trap - ERR
+                        bruma_trap_err
                         comp_revert_hibernate_setup || true
                         return 1
                     fi
@@ -6378,13 +6497,13 @@ HOOKS=($newh)"
     else
         params="$(hib_resume_params "$f")" || {
             err "could not read the UUID or offset of $f (btrfs inspect-internal map-swapfile -r / filefrag failed)"
-            trap - ERR
+            bruma_trap_err
             comp_revert_hibernate_setup || true
             return 1
         }
         kparam_apply "$params" hibernate-setup
     fi
-    trap - ERR
+    bruma_trap_err
 
     # 5. The lid can now hibernate (the lid phase ran before there was a swap).
     if [ "$LID_SLEEP" = hibernate ] && [ "$DRY_RUN" -eq 0 ]; then
@@ -6803,6 +6922,7 @@ summary() {
 # main
 # ---------------------------------------------------------------------------
 main() {
+    ARGS_LOGGED="$*"
     parse_args "$@"
     ONLY="$(normalize_list "$ONLY")"
     SKIP="$(normalize_list "$SKIP")"
