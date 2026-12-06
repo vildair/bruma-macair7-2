@@ -1,7 +1,7 @@
 # bruma-macair7-2
 
 Tweaks that make a **13" MacBook Air from 2015 (MacBookAir7,2)** run well on
-an **Arch-based** system. It is a single script, `macbook-air-arch-setup`,
+an **Arch-based** system. It is a single script, `bruma`,
 that installs what is missing from the repositories and the AUR and applies
 the tweaks.
 
@@ -50,10 +50,10 @@ On the MacBook, as your normal user (not root: the script asks for the
 password when it needs it):
 
 ```sh
-curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/macbook-air-arch-setup && bash macbook-air-arch-setup
+curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma && bash bruma
 ```
 
-It downloads `macbook-air-arch-setup` to the current folder and runs it: it
+It downloads `bruma` to the current folder and runs it: it
 detects the hardware, shows a menu with the components and only applies what
 is missing. Run it again later with `--status`, or with `--verify` after
 rebooting: it measures for 10 s how deep the CPU sleeps (package PC2..PC10 and cores
@@ -73,7 +73,7 @@ system already has a disk swap with `resume=`, nothing else is needed. If it
 has none, the lid only suspends until you run:
 
 ```sh
-bash macbook-air-arch-setup --enable hibernate-setup
+bash bruma --enable hibernate-setup
 ```
 
 This creates a swapfile as large as RAM (on btrfs in its own `/swap`
@@ -87,10 +87,10 @@ every file it changes, `--dry-run` shows the steps first and
 To read it before running it:
 
 ```sh
-curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/macbook-air-arch-setup
-less macbook-air-arch-setup
-bash macbook-air-arch-setup --dry-run   # shows what it would do
-bash macbook-air-arch-setup
+curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma
+less bruma
+bash bruma --dry-run   # shows what it would do
+bash bruma
 ```
 
 ## License
