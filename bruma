@@ -141,7 +141,7 @@
 #   ltr-off       no LTR on WiFi and camera (Package C7)        [def: on]
 #   trackpad-idle trackpad asleep with the screen off (exp.)    [def: on]
 #   turbostat    C-state report in --verify (turbostat package)  [def: on]
-#   hibernate-setup swapfile + resume= if there is no disk swap   [def: off]
+#   hibernate-setup resume= and the initramfs hook; creates a swapfile if there is no disk swap   [def: off]
 #
 # CONFIGURATION: /etc/bruma.conf (template: --print-config).
 # STATE: /etc/bruma-options.conf · MANIFEST: /etc/bruma-manifest
@@ -349,7 +349,7 @@ COMPONENTS=(
     "ltr-off|on|0|0|removes LTR from WiFi and camera (Package C7)"
     "trackpad-idle|on|0|0|puts the USB trackpad to sleep with the screen off (experimental)"
     "turbostat|on|0|0|turbostat, so --verify can report the deepest C-states reached"
-    "hibernate-setup|off|1|1|swapfile as large as RAM + resume= for hibernation (if there is no disk swap)"
+    "hibernate-setup|off|1|1|resume= + initramfs hook for hibernation; creates a RAM-sized swapfile if there is no disk swap"
 )
 COMP_ORDER=()
 declare -gA COMP_DESC=() COMP_DEFAULT=() COMP_REBOOT=() COMP_REGEN=()
