@@ -18,13 +18,21 @@
 #
 # 11.5: English by default (help, messages and generated files). New
 # default LID_SLEEP=hibernate, as in the bruma-macbook package: closing the
-# lid suspends and, after 1 h on battery, hibernates (wl and facetimehd are
-# unloaded first). Without a disk swap it falls back to plain suspend.
+# lid suspends and, after HIBERNATE_DELAY (1h) on battery, hibernates (wl and facetimehd are
+# unloaded first). Without a disk swap it falls back to plain suspend. New
+# optional hibernate-setup component: creates the swapfile (btrfs subvolume
+# /swap or /swapfile), adds resume= / resume_offset= and the initramfs
+# resume hook. HIBERNATE_DELAY (default 1h) sets how long the lid stays
+# suspended on battery before hibernating. New default component turbostat:
+# --verify now measures 10 s and reports the deepest package (PC2..PC10) and
+# core (C1..C7) C-state reached. lts is no longer enabled by default. Removed the shell-pause
+# component (it only applied to one particular desktop shell); its
+# leftovers are cleaned up.
 #
 # 11.4: removed the psr (the panel does not support it), ufw (personal
 # preference, up to each user) and swapfile-off (Bruma hibernates)
-# components. Enabled by default, as in Bruma: ac-switch, lts,
-# pcie-camera-l1, thunderbolt-off, ltr-off, trackpad-idle and shell-pause.
+# components. Enabled by default: ac-switch, pcie-camera-l1,
+# thunderbolt-off, ltr-off and trackpad-idle.
 # --verify warns if /etc/modprobe.d/i915-psr.conf is left from an older version.
 #
 # 11.3: two optional components to go from Package C6 to C7. ltr-off
@@ -34,8 +42,6 @@
 # unbinds bcm5974 with the screen off so the internal USB can suspend
 # (with ltr-off: 1.03 W and pc7 75 %). --verify measures C6 and C7 together
 # (with ltr-off, C6 time moves to C7) and checks both components.
-# shell-pause (experimental) pauses Noctalia with the screen off: its bar
-# kept drawing, the GPU never suspended and without that there is no PC8-PC10.
 #
 # 11.2: --status and --verify ask for the password ONCE at start (sudo -v)
 # when there is a terminal and no cached credential, instead of trying
@@ -44,7 +50,7 @@
 # MBA_ASK_SUDO=0) it behaves like 11.1 and root-only reads stay "unconfirmed".
 # The desktop phase on niri also looks for the Mac binds in the files
 # included from ~/.config/niri (not only config.kdl) before creating
-# macbook-keys.kdl: with Noctalia they are already in cfg/keybinds.kdl.
+# macbook-keys.kdl, so existing binds are not duplicated.
 #
 # 11.1: pcie-aspm (pcie_aspm=force + policy=powersave) becomes its own
 # default component: without it there is no Package C6 on this machine, with
@@ -88,7 +94,7 @@
 #
 # LID (lid phase): OPENING it wakes the machine by itself (LID0 can wake it;
 # XHC1, the USB, cannot). With LID_SLEEP=hibernate (default) closing it
-# SUSPENDS and, after 1 h on battery, HIBERNATES (on AC it only suspends); the
+# SUSPENDS and, after HIBERNATE_DELAY on battery, HIBERNATES (on AC it only suspends); the
 # 50-macbook-hibernate hook unloads wl and facetimehd before hibernating so
 # resume does not hang. It needs a disk swap at least as large as RAM and the
 # resume= / resume_offset= kernel parameters. LID_SLEEP=suspend only suspends
@@ -106,7 +112,7 @@
 #   ac-switch    switches profile when plugging/unplugging     [def: on]
 #   dkms-check   warns if wl/facetimehd fail to build          [def: on]
 #   mitigations  mitigations=off (less security)               [def: off]
-#   lts          fallback LTS kernel                           [def: on]
+#   lts          fallback LTS kernel                           [def: off]
 #   wifi-stable  reloads wl after suspend                      [def: off]
 #   freezes      intel_idle.max_cstate=1                       [def: off]
 #   hissing      PipeWire EQ for the treble hiss               [def: off]
@@ -120,7 +126,8 @@
 #   undervolt     CPU/cache -40 mV, GPU -20 mV (validated)      [def: off]
 #   ltr-off       no LTR on WiFi and camera (Package C7)        [def: on]
 #   trackpad-idle trackpad asleep with the screen off (exp.)    [def: on]
-#   shell-pause   Noctalia paused with the screen off (exp.)    [def: on]
+#   turbostat    C-state report in --verify (turbostat package)  [def: on]
+#   hibernate-setup swapfile + resume= if there is no disk swap   [def: off]
 #
 # CONFIGURATION: /etc/macbook-air.conf (template: --print-config).
 # STATE: /etc/macbook-air-options.conf · MANIFEST: /etc/macbook-air-manifest
@@ -168,13 +175,17 @@ CHARGE_LIMIT=""           # empty = untouched; 50-100
 
 # --- lid and suspend -------------------------------------------------------------
 # When the lid closes:
-#   hibernate  (default) suspend, then hibernate after 1 h on battery (on AC
+#   hibernate  (default) suspend, then hibernate after HIBERNATE_DELAY on battery (on AC
 #              it only suspends). wl and facetimehd are unloaded before
 #              hibernating. Needs a disk swap and resume= on the kernel
-#              command line; without a disk swap it behaves like suspend.
+#              command line; without a disk swap it behaves like suspend
+#              (--enable hibernate-setup creates one).
 #   suspend    suspend on battery and on AC, and disable hibernation
 #   keep       leave the logind and sleep configuration alone
 LID_SLEEP=hibernate
+# With LID_SLEEP=hibernate: time suspended on battery before hibernating
+# (systemd time span: 30min, 1h, 2h30min...).
+HIBERNATE_DELAY=1h
 # ACPI wakeups (/proc/acpi/wakeup), applied on every boot:
 #   WAKE_ENABLE   can wake the machine. LID0 = opening the lid wakes it
 #                 without pressing the power button.
@@ -242,7 +253,7 @@ CONFIG_FILE="${MBA_CONFIG:-$SYSROOT/etc/macbook-air.conf}"
 
 # Keys accepted in the config file (and in --print-config).
 CONFIG_KEYS=(FN_MODE FAN_LOW_TEMP FAN_HIGH_TEMP FAN_MAX_TEMP FAN_POLLING
-    FAN_CONTROLLER FAN_EXTERNAL FAN_KNOWN_CONTROLLERS CHARGE_LIMIT LID_SLEEP WAKE_ENABLE WAKE_DISABLE USB_AUTOSUSPEND_IDS SWAPPINESS_ZRAM SWAPPINESS_DISK VFS_CACHE_PRESSURE
+    FAN_CONTROLLER FAN_EXTERNAL FAN_KNOWN_CONTROLLERS CHARGE_LIMIT LID_SLEEP HIBERNATE_DELAY WAKE_ENABLE WAKE_DISABLE USB_AUTOSUSPEND_IDS SWAPPINESS_ZRAM SWAPPINESS_DISK VFS_CACHE_PRESSURE
     DIRTY_BACKGROUND_RATIO DIRTY_RATIO I915_OPTS
     PSTATE_PERFORMANCE PSTATE_BALANCED PSTATE_POWERSAVER
     PROFILE_ON_AC PROFILE_ON_BATTERY UNDERVOLT_CPU UNDERVOLT_GPU UNDERVOLT_CACHE UNDERVOLT_SA UNDERVOLT_IO SNAPSHOT SNAPPER_CONFIG
@@ -294,7 +305,7 @@ COMPONENTS=(
     "ac-switch|on|0|0|automatic profile when plugging/unplugging"
     "dkms-check|on|0|0|pacman warning if wl/facetimehd fail to build"
     "mitigations|off|1|1|mitigations=off (performance at the cost of security)"
-    "lts|on|0|1|fallback LTS kernel in the boot menu"
+    "lts|off|0|1|fallback LTS kernel in the boot menu"
     "wifi-stable|off|0|0|reloads wl after suspend"
     "freezes|off|1|1|intel_idle.max_cstate=1 if there are freezes"
     "hissing|off|0|0|PipeWire EQ for the treble hiss"
@@ -308,7 +319,8 @@ COMPONENTS=(
     "undervolt|off|0|0|CPU/cache -40 mV and GPU -20 mV; reapplied after suspend"
     "ltr-off|on|0|0|removes LTR from WiFi and camera (Package C7)"
     "trackpad-idle|on|0|0|puts the USB trackpad to sleep with the screen off (experimental)"
-    "shell-pause|on|0|0|pauses Noctalia with the screen off: PC10 (experimental)"
+    "turbostat|on|0|0|turbostat, so --verify can report the deepest C-states reached"
+    "hibernate-setup|off|1|1|swapfile as large as RAM + resume= for hibernation (if there is no disk swap)"
 )
 COMP_ORDER=()
 declare -gA COMP_DESC=() COMP_DEFAULT=() COMP_REBOOT=() COMP_REGEN=()
@@ -504,6 +516,8 @@ apply_cli_overrides() {
         hibernate|suspend|keep) ;;
         *) die "invalid LID_SLEEP: '$LID_SLEEP' (hibernate, suspend or keep)" ;;
     esac
+    [[ "$HIBERNATE_DELAY" =~ ^([0-9]+(us|ms|s|sec|m|min|h|hr|d)?[[:space:]]*)+$ ]] \
+        || die "invalid HIBERNATE_DELAY: '$HIBERNATE_DELAY' (a systemd time span such as 30min, 1h or 2h30min)"
     # The names go into a root script: only capitals and digits.
     local d
     for d in $WAKE_ENABLE $WAKE_DISABLE; do
@@ -2251,7 +2265,7 @@ AllowHibernation=no
 AllowSuspendThenHibernate=no
 AllowHybridSleep=no'
 
-# LID_SLEEP=hibernate: suspend, then hibernate after 1 h on battery.
+# LID_SLEEP=hibernate: suspend, then hibernate after HIBERNATE_DELAY on battery.
 LOGIND_HIB_CONF=/etc/systemd/logind.conf.d/zz-lid-hibernate.conf
 SLEEP_HIB_CONF=/etc/systemd/sleep.conf.d/zz-hibernate.conf
 HIB_HOOK=/usr/lib/systemd/system-sleep/50-macbook-hibernate
@@ -2260,15 +2274,19 @@ LOGIND_HIB_CONTENT='# Generated by macbook-air-arch-setup: the lid suspends, the
 HandleLidSwitch=suspend-then-hibernate
 HandleLidSwitchExternalPower=suspend-then-hibernate
 HandleLidSwitchDocked=ignore'
-SLEEP_HIB_CONTENT='# Generated by macbook-air-arch-setup: suspend, then hibernate after 1 h on
-# battery (on AC it only suspends; the timer starts when unplugged).
+sleep_hib_content() {
+    cat <<EOF
+# Generated by macbook-air-arch-setup: suspend, then hibernate after
+# $HIBERNATE_DELAY on battery (on AC it only suspends; the timer starts when unplugged).
 [Sleep]
 AllowHibernation=yes
 HibernateMode=shutdown
 AllowSuspendThenHibernate=yes
 AllowHybridSleep=no
-HibernateDelaySec=1h
-HibernateOnACPower=no'
+HibernateDelaySec=$HIBERNATE_DELAY
+HibernateOnACPower=no
+EOF
+}
 HIB_HOOK_CONTENT='#!/bin/sh
 # Generated by macbook-air-arch-setup. wl and facetimehd do not survive
 # hibernation on the MacBookAir7,2 (it hangs while writing the image), so they
@@ -2389,12 +2407,12 @@ lid_sleep_part() {
     mode="$(lid_mode)"
     if [ "$LID_SLEEP" = hibernate ] && [ "$mode" = suspend ]; then
         warn "no disk swap: the lid will only suspend and hibernation stays disabled"
-        detail "to hibernate: a swapfile at least as large as RAM, resume= and resume_offset= on the kernel command line, then run this again"
+        detail "to hibernate: --enable hibernate-setup (creates the swapfile and adds resume=)"
     fi
     if [ "$mode" = hibernate ]; then
         lconf="$LOGIND_HIB_CONF"; lcont="$LOGIND_HIB_CONTENT"
-        sconf="$SLEEP_HIB_CONF"; scont="$SLEEP_HIB_CONTENT"
-        label="suspends, then hibernates after 1 h on battery"
+        sconf="$SLEEP_HIB_CONF"; scont="$(sleep_hib_content)"
+        label="suspends, then hibernates after $HIBERNATE_DELAY on battery"
     else
         lconf="$LOGIND_LID_CONF"; lcont="$LOGIND_LID_CONTENT"
         sconf="$SLEEP_NOHIB_CONF"; scont="$SLEEP_NOHIB_CONTENT"
@@ -2560,9 +2578,8 @@ EOF
 }
 
 # niri has no binds for the Mac keys either. Unlike Hyprland, niri uses KDL
-# and its own include. Noctalia (Quickshell) does not consume keys: the
-# compositor must have the binds; noctalia reacts to volume/brightness
-# changes with its OSD when it sees the PipeWire or sysfs events.
+# and its own include. The compositor must have the binds; a desktop shell
+# can still show its OSD when it sees the PipeWire or sysfs events.
 setup_niri_binds() {
     local dir="$HOME/.config/niri"
     local file="$dir/macbook-keys.kdl"
@@ -2572,8 +2589,8 @@ setup_niri_binds() {
         ok "MacBook binds already installed in $file; nothing touched"
         return 0
     fi
-    # 11.2: also in the included files (e.g. cfg/keybinds.kdl in Bruma,
-    # where Noctalia keeps the keys): otherwise the binds were duplicated.
+    # 11.2: also in the included files (e.g. cfg/keybinds.kdl): otherwise
+    # the binds were duplicated.
     if [ -f "$main" ] && grep -rqs --include='*.kdl' 'XF86MonBrightnessUp' "$dir"; then
         ok "niri already has binds for the MacBook keys; nothing touched"
         return 0
@@ -2720,10 +2737,6 @@ phase_desktop() {
             ;;
         *niri*|*Niri*)
             setup_niri_binds
-            if command -v noctalia-shell >/dev/null 2>&1 \
-               || [ -d "$HOME/.config/noctalia" ]; then
-                detail "noctalia detected: it will show the volume/brightness OSD when the binds are used"
-            fi
             ;;
         *)
             # Fallback: niri is sometimes started without XDG_CURRENT_DESKTOP (e.g. from
@@ -3667,15 +3680,6 @@ verify_boot() {
             detail "recover it: sudo systemctl restart macbook-trackpad-idle.service"
         fi
     fi
-    if comp_wanted shell-pause && [ -z "$SYSROOT" ]; then
-        if systemctl is-active --quiet macbook-shell-pause.service 2>/dev/null; then
-            ok "shell-pause: service active"
-        else
-            stopped+=(shell-pause)
-            err "shell-pause: the service is not running"
-            detail "start it: sudo systemctl restart macbook-shell-pause.service · log: journalctl -b -t macbook-shell-pause"
-        fi
-    fi
     if comp_wanted undervolt && [ -z "$SYSROOT" ]; then
         if [ "$have_sudo" -eq 0 ]; then unk+=(undervolt); detail "undervolt: cannot be confirmed without sudo"
         elif undervolt_live_ok; then local ua; ua="$(undervolt_read_all)"; ok "undervolt: CPU=$(undervolt_read_value cpu "$ua") mV · cache=$(undervolt_read_value cache "$ua") mV · GPU=$(undervolt_read_value gpu "$ua") mV"
@@ -3693,8 +3697,8 @@ verify_boot() {
         fi
     fi
     if removed_leftovers; then
-        warn "sata-lpm leftovers remain (v9.7), which does nothing on this machine"
-        detail "remove them with: $0 --disable sata-lpm"
+        warn "leftovers of removed components remain:$(removed_leftover_names)"
+        detail "remove them with: $0 --disable$(removed_leftover_names | tr ' ' ',' | sed 's/^,/ /')"
     fi
 
     echo | _out
@@ -3784,8 +3788,9 @@ coordinator_report() {
     return "$rc"
 }
 
-# Measures 10 s of Package C6 with turbostat. With pcie-aspm and the camera
-# sorted out (camera-off or pcie-camera-l1) C6 is expected; 0 % means something blocks it.
+# Measures 10 s of package and core C-states with turbostat and reports the
+# deepest one reached. With pcie-aspm and the camera sorted out (camera-off
+# or pcie-camera-l1) PC6 is expected; staying above PC2 means something blocks it.
 # Skipped with MBA_VERIFY_C6=0. 0 = fine or not checkable · 1 = no C6.
 c6_expected() {
     comp_wanted pcie-aspm && pcie_aspm_params_live \
@@ -3793,41 +3798,61 @@ c6_expected() {
 }
 c6_report() {
     if ! command -v turbostat >/dev/null 2>&1; then
-        detail "C6: install turbostat to measure it: sudo pacman -S turbostat"
+        detail "C-states: turbostat is not installed (--enable turbostat)"
         return 0
     fi
-    local out val
-    log "measuring Package C6/C7 for 10 s (leave the machine idle; MBA_VERIFY_C6=0 skips this)"
-    out="$(root_n turbostat --quiet --Summary --show Pkg%pc6,Pkg%pc7,PkgWatt --interval 10 --num_iterations 1 2>/dev/null)" || true
-    # 11.3: with ltr-off, C6 time moves to C7; they are counted together.
-    val="$(awk 'NR == 1 { for (i = 1; i <= NF; i++) { if ($i == "Pkg%pc6") c6 = i
-                                                       if ($i == "Pkg%pc7") c7 = i
-                                                       if ($i == "PkgWatt") w = i }; next }
-                c6 && NF { printf "%s %s %s", $c6, (c7 ? $c7 : 0), (w ? $w : "?"); exit }' <<<"$out")"
-    if [ -z "$val" ]; then
-        detail "C6: turbostat returned no data (is msr missing?)"
+    # turbostat reads the MSRs: load msr only for the measurement if it was not loaded.
+    local msr_loaded=0
+    if [ ! -e /dev/cpu/0/msr ]; then
+        root_n modprobe msr 2>/dev/null && msr_loaded=1
+    fi
+    local out
+    log "measuring C-states for 10 s (leave the machine idle; MBA_VERIFY_C6=0 skips this)"
+    out="$(root_n turbostat --quiet --Summary --interval 10 --num_iterations 1 2>/dev/null)" || true
+    [ "$msr_loaded" -eq 1 ] && { root_n modprobe -r msr 2>/dev/null || true; }
+    # Header + one summary row: keep the Pkg%pcN and CPU%cN columns and PkgWatt.
+    local vals
+    vals="$(awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^(Pkg%pc[0-9]+|CPU%c[0-9]+|PkgWatt)$/) col[i] = $i; next }
+                NF { for (i in col) printf "%s=%s\n", col[i], $i; exit }' <<<"$out")"
+    if [ -z "$vals" ] || ! grep -q '^Pkg%pc' <<<"$vals"; then
+        detail "C-states: turbostat could not measure on this kernel/hardware (msr or permissions?)"
         return 0
     fi
-    local pc6 pc7 watt deep
-    read -r pc6 pc7 watt <<<"$val"
-    deep="$(awk -v a="$pc6" -v b="$pc7" 'BEGIN { printf "%.2f", a + b }')"
+    local pkg core watt deepest="" deepest_core="" k v
+    pkg="$(grep '^Pkg%pc' <<<"$vals" | sort -V | sed 's/^Pkg%pc/PC/; s/=/ /' | awk '{ printf "%s %s %% · ", $1, $2 }')"
+    core="$(grep '^CPU%c' <<<"$vals" | sort -V | sed 's/^CPU%c/C/; s/=/ /' | awk '{ printf "%s %s %% · ", $1, $2 }')"
+    watt="$(sed -n 's/^PkgWatt=//p' <<<"$vals")"
+    while IFS='=' read -r k v; do
+        awk -v x="$v" 'BEGIN { exit !(x + 0 >= 0.5) }' || continue
+        case "$k" in
+            Pkg%pc*) n="${k#Pkg%pc}"; [ -z "$deepest" ] || [ "$n" -gt "$deepest" ] && deepest="$n" ;;
+            CPU%c*)  n="${k#CPU%c}"; [ -z "$deepest_core" ] || [ "$n" -gt "$deepest_core" ] && deepest_core="$n" ;;
+        esac
+    done <<<"$vals"
+    detail "package: ${pkg% · }"
+    [ -n "$core" ] && detail "cores:   ${core% · }"
+    ok "deepest C-state reached in 10 s: package PC${deepest:-0} · cores C${deepest_core:-0}${watt:+ · ${watt} W}"
+    # On this machine, with pcie-aspm and the camera in L1 or removed, the
+    # package should reach at least PC6 (PC7 with ltr-off).
     if ! c6_expected; then
-        detail "C6: ${pc6} % · C7: ${pc7} % · ${watt} W (without pcie-aspm and the camera in L1 or removed, C6 is not expected)"
+        detail "without pcie-aspm and the camera in L1 or removed, PC6 is not expected"
         return 0
     fi
-    if awk -v v="$deep" 'BEGIN { exit !(v + 0 >= 10) }'; then
-        ok "Package C6: ${pc6} % · C7: ${pc7} % · ${watt} W over 10 s"
-        if comp_wanted ltr-off && awk -v v="$pc7" 'BEGIN { exit !(v + 0 == 0) }'; then
-            warn "with ltr-off Package C7 is expected and it is at 0 %"
-            detail "check LTR: sudo $LTR_SCRIPT_PATH and repeat; log: journalctl -b -t macbook-pcie"
+    local pc6 pc7
+    pc6="$(sed -n 's/^Pkg%pc6=//p' <<<"$vals")"; pc7="$(sed -n 's/^Pkg%pc7=//p' <<<"$vals")"
+    if [ "${deepest:-0}" -lt 6 ]; then
+        if [ "${deepest:-0}" -ge 2 ]; then
+            warn "the package does not reach PC6 (deepest PC${deepest}); was there activity? repeat with the machine idle"
+        else
+            err "the package stays above PC2; something prevents deep power saving"
+            detail "check the coordinator log (journalctl -b -t macbook-pcie) and that the camera is not still on the bus"
+            return 1
         fi
-    elif awk -v v="$deep" 'BEGIN { exit !(v + 0 > 0) }'; then
-        warn "low Package C6+C7: ${pc6} % + ${pc7} % · ${watt} W (was there activity? repeat with the machine idle)"
-    else
-        err "Package C6 and C7: 0 % · ${watt} W; something prevents deep power saving"
-        detail "check the coordinator log (journalctl -b -t macbook-pcie) and that the camera is not still on the bus"
-        return 1
+    elif comp_wanted ltr-off && awk -v v="${pc7:-0}" 'BEGIN { exit !(v + 0 == 0) }'; then
+        warn "with ltr-off Package C7 is expected and it is at 0 % (C6: ${pc6:-?} %)"
+        detail "check LTR: sudo $LTR_SCRIPT_PATH and repeat; log: journalctl -b -t macbook-pcie"
     fi
+    return 0
 }
 
 # Specific hint for the component that is not active.
@@ -4833,6 +4858,20 @@ comp_revert_smart() {
     detail "I do not uninstall smartmontools (it may be yours); if you want: sudo pacman -Rns smartmontools"
 }
 
+# --- turbostat ---------------------------------------------------------------
+# --verify uses it to measure which package and core C-states are reached.
+comp_check_turbostat() { [ -n "$SYSROOT" ] && return 2; command -v turbostat >/dev/null 2>&1; }
+comp_apply_turbostat() {
+    require_network "install turbostat"
+    require_sudo "install turbostat"
+    run_sudo pacman -S --needed --noconfirm turbostat
+    mark_changed
+    ok "turbostat installed: --verify reports the deepest C-states reached"
+}
+comp_revert_turbostat() {
+    detail "I do not uninstall turbostat (it may be yours); if you want: sudo pacman -Rns turbostat"
+}
+
 # --- btrfs-scrub --------------------------------------------------------------
 # btrfs-progs ships btrfs-scrub@.timer (monthly). The "-" instance is the root /.
 SCRUB_TIMER="btrfs-scrub@-.timer"
@@ -5542,110 +5581,6 @@ comp_revert_trackpad_idle() {
 }
 trackpad_bound() { [ -n "$(ls -d /sys/bus/usb/drivers/bcm5974/*:* 2>/dev/null)" ]; }
 
-# --- shell-pause ---------------------------------------------------------------
-# 11.3, experimental. With the screen off the desktop bar (Noctalia) keeps
-# drawing every second; the GPU never enters runtime suspend and, on
-# Broadwell, i915 only allows PC8-PC10 with the GPU suspended.
-# Measured with the screen off (ltr-off and trackpad-idle active):
-# Noctalia running 0 % pc10 and 0.93-1.31 W; Noctalia and apps paused,
-# pc10 40 % and 0.50 W. A service pauses the shell (SIGSTOP) when the internal
-# screen goes to DPMS Off and resumes it (SIGCONT) when it turns on. Since the
-# shell is what suspends on idle (Noctalia lock_and_suspend), every
-# SHELL_PAUSE_PULSE seconds it wakes it for SHELL_PAUSE_AWAKE seconds so it
-# handles what is queued: niri idle notifications (suspend arrives at most
-# one pulse late) and notification D-Bus calls. With 60 s they were lost:
-# notify-send waits 25 s and fails; with 20 s pulses they get through
-# (measured: pc10 20 % and 0.56 W, same as with 60 s).
-SHELL_PAUSE_SCRIPT_PATH=/usr/local/bin/macbook-shell-pause.sh
-SHELL_PAUSE_SCRIPT="$SYSROOT$SHELL_PAUSE_SCRIPT_PATH"
-SHELL_PAUSE_SERVICE="$SYSROOT/etc/systemd/system/macbook-shell-pause.service"
-SHELL_PAUSE_SCRIPT_CONTENT='#!/bin/bash
-# MacBookAir7,2: pauses the shell (Noctalia) while the internal screen is off
-# so the GPU can suspend and the package reaches PC10. Generated by
-# macbook-air-arch-setup. Variables: MBA_SHELL_PROCS (default noctalia),
-# MBA_SHELL_PULSE (20 s) and MBA_SHELL_AWAKE (1 s).
-set -u
-PROCS="${MBA_SHELL_PROCS:-noctalia}"
-PULSE="${MBA_SHELL_PULSE:-20}"
-AWAKE="${MBA_SHELL_AWAKE:-1}"
-INTERVAL=2
-log() { logger -t macbook-shell-pause "$*" 2>/dev/null || true; }
-DPMS=
-for f in /sys/class/drm/card*-eDP-*/dpms; do [ -e "$f" ] && { DPMS="$f"; break; }; done
-[ -n "$DPMS" ] || { log "no eDP screen; nothing to do"; exit 0; }
-pids() { local p; for p in $PROCS; do pgrep -x "$p"; done; }
-paused=0 since=0 PIDS=
-stop_shell() { PIDS="$(pids | tr "\n" " ")"; [ -n "${PIDS// }" ] || return 0; kill -STOP $PIDS 2>/dev/null || true; }
-cont_shell() { [ -n "${PIDS// }" ] && kill -CONT $PIDS 2>/dev/null; return 0; }
-resume_all() { [ "$paused" -eq 1 ] || return 0; cont_shell; paused=0; log "screen on: shell resumed"; }
-trap "resume_all; exit 0" TERM INT HUP
-FIFO="$(mktemp -u /run/macbook-shell-pause.XXXXXX)"
-mkfifo -m 600 "$FIFO" && exec 9<>"$FIFO" && rm -f "$FIFO"
-wait_s() { read -r -t "$1" -u 9 _ 2>/dev/null || true; }
-while :; do
-    read -r state <"$DPMS" 2>/dev/null || state=On
-    if [ "$state" = Off ]; then
-        if [ "$paused" -eq 0 ]; then
-            stop_shell; paused=1; since=$SECONDS
-            log "screen off: shell paused (${PIDS% })"
-        elif [ $((SECONDS - since)) -ge "$PULSE" ]; then
-            # Pulse: let the shell handle idle (suspend).
-            cont_shell; wait_s "$AWAKE"
-            read -r state <"$DPMS" 2>/dev/null || state=On
-            if [ "$state" = Off ]; then stop_shell; since=$SECONDS; else resume_all; fi
-        fi
-    else
-        resume_all
-    fi
-    wait_s "$INTERVAL"
-done'
-SHELL_PAUSE_SERVICE_CONTENT="[Unit]
-Description=Pause the desktop shell while the screen is off (MacBookAir7,2)
-After=systemd-udevd.service
-
-[Service]
-Type=simple
-ExecStart=$SHELL_PAUSE_SCRIPT_PATH
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target"
-
-comp_check_shell_pause() {
-    [ "$IS_MACBOOK" -eq 1 ] || return 2
-    content_differs "$SHELL_PAUSE_SCRIPT" "$SHELL_PAUSE_SCRIPT_CONTENT" && return 1
-    content_differs "$SHELL_PAUSE_SERVICE" "$SHELL_PAUSE_SERVICE_CONTENT" && return 1
-    if [ -z "$SYSROOT" ]; then
-        systemctl is-enabled --quiet macbook-shell-pause.service 2>/dev/null || return 1
-        systemctl is-active --quiet macbook-shell-pause.service 2>/dev/null || return 4
-    fi
-    return 0
-}
-comp_apply_shell_pause() {
-    require_sudo "install the service that pauses the shell while the screen is off"
-    install_content 755 "$SHELL_PAUSE_SCRIPT" "$SHELL_PAUSE_SCRIPT_CONTENT"
-    install_content 644 "$SHELL_PAUSE_SERVICE" "$SHELL_PAUSE_SERVICE_CONTENT"
-    run_sudo systemctl daemon-reload
-    run_sudo systemctl enable macbook-shell-pause.service
-    run_sudo_try systemctl restart macbook-shell-pause.service || true
-    mark_changed
-    ok "shell-pause: with the screen off Noctalia is paused (wakes for 1 s every 20 s)"
-}
-comp_revert_shell_pause() {
-    if [ -f "$SHELL_PAUSE_SERVICE" ] || [ -f "$SHELL_PAUSE_SCRIPT" ]; then
-        require_sudo "remove shell-pause"
-        # When the service stops it resumes the shell if it had paused it.
-        run_sudo_try systemctl disable --now macbook-shell-pause.service || true
-        remove_installed "$SHELL_PAUSE_SERVICE"
-        remove_installed "$SHELL_PAUSE_SCRIPT"
-        run_sudo systemctl daemon-reload
-        ok "shell-pause removed"
-    else
-        detail "shell-pause: nothing was installed"
-    fi
-}
-
 # --- camera-off ----------------------------------------------------------------
 # For those who do not use the camera: it is removed from the PCI bus (with L1
 # active on its link) at boot and its root port is left power saving. After S3
@@ -5881,36 +5816,315 @@ comp_apply_undervolt() {
     ok "undervolt active"
 }
 comp_revert_undervolt() { require_sudo "disable undervolt"; run_sudo_try systemctl disable --now macbook-undervolt.service || true; if [ -f "$UNDERVOLT_CONF" ]; then backup_file "$UNDERVOLT_CONF"; run_sudo sed -i -E "s/^(undervolt [0-4] '[^']+' )-?[0-9]+/\10/" "$UNDERVOLT_CONF"; unregister_file "$UNDERVOLT_CONF"; fi; run_sudo_try intel-undervolt apply || true; remove_installed "$UNDERVOLT_SLEEP"; remove_installed "$UNDERVOLT_SERVICE"; run_sudo systemctl daemon-reload; mark_changed; ok "undervolt disabled"; }
+# --- hibernate-setup -----------------------------------------------------------
+# Optional (off by default). With LID_SLEEP=hibernate the lid hibernates when
+# there is a disk swap; if the system has none, this component sets it up:
+#   - a swapfile as large as RAM: on btrfs in its own subvolume /swap (no CoW,
+#     left out of snapshots) with "btrfs filesystem mkswapfile"; elsewhere
+#     /swapfile with fallocate + mkswap. It goes into /etc/fstab and is
+#     enabled right away;
+#   - resume= (UUID of the filesystem) and resume_offset= on the kernel
+#     command line, in whichever boot loader the script supports;
+#   - the initramfs resume hook: mkinitcpio without the systemd hook gets
+#     "resume" after "udev"; dracut gets a drop-in with the resume module.
+# Everything it adds is recorded in $HIB_STATE so --disable only removes that.
+HIB_STATE="$STATE_DIR/hibernate-setup"
+HIB_DRACUT_CONF="$SYSROOT/etc/dracut.conf.d/90-macbook-resume.conf"
+HIB_DRACUT_CONTENT='# Generated by macbook-air-arch-setup (hibernate-setup): resume from hibernation.
+add_dracutmodules+=" resume "'
+MKINITCPIO_CONF="$SYSROOT/etc/mkinitcpio.conf"
+
+hib_state_get() { [ -r "$HIB_STATE" ] && sed -n "s/^$1=//p" "$HIB_STATE" | tail -1; }
+hib_state_write() {
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    local tmp; tmp="$(mktemp)"
+    printf '%s\n' "$@" >"$tmp"
+    run_sudo install -Dm644 "$tmp" "$HIB_STATE"
+    rm -f "$tmp"
+}
+hib_ram_gib() { awk '/^MemTotal:/ { printf "%d\n", ($2 + 1048575) / 1048576 }' /proc/meminfo; }
+hib_swapfile_path() {
+    local p; p="$(hib_state_get path)"
+    if [ -n "$p" ]; then echo "$p"
+    elif [ "$(findmnt -no FSTYPE / 2>/dev/null)" = btrfs ]; then echo /swap/swapfile
+    else echo /swapfile
+    fi
+}
+# Physical offset (in pages) of the swapfile, for resume_offset=.
+hib_offset() {
+    local f="$1"
+    if [ "$(findmnt -no FSTYPE -T "$f" 2>/dev/null)" = btrfs ]; then
+        root_n btrfs inspect-internal map-swapfile -r "$f" 2>/dev/null
+    else
+        root_n filefrag -v "$f" 2>/dev/null | awk '$1 == "0:" { sub(/\.\.$/, "", $4); print $4; exit }'
+    fi
+}
+hib_resume_params() {
+    local f="$1" uuid off
+    uuid="$(findmnt -no UUID -T "$f" 2>/dev/null)"
+    off="$(hib_offset "$f")"
+    [ -n "$uuid" ] && [ -n "$off" ] || return 1
+    printf 'resume=UUID=%s resume_offset=%s\n' "$uuid" "$off"
+}
+# A disk swap (active, or in fstab) that hibernate-setup did not create: it is
+# used as is and no second swap is created.
+hib_foreign_swap() {
+    local ours; ours="$(hib_state_get path)"
+    awk -v o="$ours" 'NR > 1 && $1 !~ /zram/ && $1 != o { f = 1 } END { exit !f }' /proc/swaps 2>/dev/null && return 0
+    awk -v o="$ours" '$0 !~ /^[[:space:]]*#/ && $3 == "swap" && $1 != o && $1 !~ /zram/ { f = 1 } END { exit !f }' /etc/fstab 2>/dev/null
+}
+hib_swap_active() { awk -v f="$1" 'NR > 1 && $1 == f { found = 1 } END { exit !found }' /proc/swaps 2>/dev/null; }
+hib_mkinitcpio_hooks() { sed -n 's/^[[:space:]]*HOOKS=(\(.*\)).*/\1/p' "$MKINITCPIO_CONF" 2>/dev/null | tail -1; }
+# 0 if the initramfs already knows how to resume.
+hib_initramfs_ok() {
+    case "$INITRAMFS" in
+        mkinitcpio) case " $(hib_mkinitcpio_hooks) " in *" systemd "*|*" resume "*) return 0 ;; esac; return 1 ;;
+        dracut) [ -f "$HIB_DRACUT_CONF" ] ;;
+        *) return 0 ;;
+    esac
+}
+
+comp_na_reason_hibernate_setup() {
+    if [ "$LID_SLEEP" = suspend ]; then
+        echo "LID_SLEEP=suspend disables hibernation (set LID_SLEEP=hibernate in /etc/macbook-air.conf)"
+    elif [ -z "$(hib_state_get path)" ] && hib_foreign_swap; then
+        echo "there is already a disk swap: hibernation uses it, no second swap is created"
+    elif [ "$BOOTLOADER" = unknown ]; then
+        echo "unknown boot loader: resume= cannot be added"
+    else
+        echo "/ must be on btrfs, ext4 or xfs"
+    fi
+}
+comp_check_hibernate_setup() {
+    [ -z "$SYSROOT" ] || return 2
+    [ "$BOOTLOADER" != unknown ] || return 2
+    local f params
+    f="$(hib_swapfile_path)"
+    # Pointless while the lid configuration disables hibernation.
+    [ "$LID_SLEEP" != suspend ] || [ -n "$(hib_state_get path)" ] || return 2
+    # A disk swap that the script did not create: nothing to set up.
+    if [ -z "$(hib_state_get path)" ] && hib_foreign_swap; then return 2; fi
+    case "$(findmnt -no FSTYPE / 2>/dev/null)" in btrfs|ext4|xfs) ;; *) return 2 ;; esac
+    [ -f "$f" ] || return 1
+    grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab 2>/dev/null || return 1
+    params="$(hib_resume_params "$f")" || return 3
+    # shellcheck disable=SC2086
+    kparam_configured $params || return 1
+    hib_initramfs_ok || return 1
+    return 0
+}
+comp_pending_hibernate_setup() {
+    local f params p
+    f="$(hib_swapfile_path)"
+    hib_swap_active "$f" || return 0
+    params="$(hib_resume_params "$f")" || return 3
+    for p in $params; do kparam_live "$p" || return 0; done
+    return 1
+}
+comp_apply_hibernate_setup() {
+    local f dir fs gib subvol=0 fstab=0 hook="" params
+    f="$(hib_swapfile_path)"; dir="${f%/*}"; [ -n "$dir" ] || dir=/
+    fs="$(findmnt -no FSTYPE / 2>/dev/null)"
+    gib="$(hib_ram_gib)"
+    warn "hibernate-setup creates a ${gib} GiB swapfile and changes the kernel command line and the initramfs"
+    detail "files changed are backed up in $BACKUP_DIR; --disable hibernate-setup undoes it"
+    require_sudo "set up hibernation (swapfile $f, resume=, initramfs)"
+
+    # 1. Swapfile.
+    if [ ! -f "$f" ]; then
+        local avail
+        avail="$(df -k --output=avail "$( [ -d "$dir" ] && echo "$dir" || echo / )" 2>/dev/null | awk 'NR == 2 { print int($1 / 1048576) }')"
+        if [ -n "$avail" ] && [ "$avail" -lt $((gib + 2)) ]; then
+            err "not enough free space for a ${gib} GiB swapfile (${avail} GiB free)"
+            return 1
+        fi
+        if [ "$fs" = btrfs ]; then
+            command -v btrfs >/dev/null 2>&1 || { err "hibernate-setup needs btrfs-progs"; return 1; }
+            if [ ! -d "$dir" ]; then
+                run_sudo btrfs subvolume create "$dir"
+                subvol=1
+            fi
+            run_sudo btrfs filesystem mkswapfile --size "${gib}g" "$f"
+        else
+            run_sudo fallocate -l "${gib}G" "$f"
+            run_sudo chmod 600 "$f"
+            run_sudo mkswap "$f"
+        fi
+        mark_changed
+    else
+        detail "swapfile already there: $f"
+        subvol="$(hib_state_get subvol)"; subvol="${subvol:-0}"
+    fi
+
+    # 2. fstab + swapon.
+    if ! grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab 2>/dev/null; then
+        backup_file /etc/fstab
+        run_sudo sh -c "printf '%s\n' '$f none swap defaults 0 0' >> /etc/fstab"
+        fstab=1
+        mark_changed
+    else
+        fstab="$(hib_state_get fstab)"; fstab="${fstab:-0}"
+    fi
+    hib_swap_active "$f" || run_sudo swapon "$f"
+
+    # 3. initramfs.
+    case "$INITRAMFS" in
+        mkinitcpio)
+            if ! hib_initramfs_ok; then
+                local tmp
+                tmp="$(mktemp)"
+                sed -E '/^[[:space:]]*HOOKS=\(/ s/(\(|[[:space:]])udev([[:space:]]|\))/\1udev resume\2/' "$MKINITCPIO_CONF" >"$tmp"
+                if cmp -s "$tmp" "$MKINITCPIO_CONF"; then
+                    rm -f "$tmp"
+                    err "could not add the resume hook to $MKINITCPIO_CONF (no udev hook in HOOKS): add it by hand"
+                    return 1
+                fi
+                show_diff "$MKINITCPIO_CONF" "$tmp"
+                backup_file "$MKINITCPIO_CONF"
+                run_sudo install -m644 "$tmp" "$MKINITCPIO_CONF"
+                rm -f "$tmp"
+                hook=mkinitcpio
+                mark_changed; mark_boot_changed
+            else
+                hook="$(hib_state_get hook)"
+            fi ;;
+        dracut)
+            install_content 644 "$HIB_DRACUT_CONF" "$HIB_DRACUT_CONTENT"
+            hook=dracut
+            mark_boot_changed ;;
+        *) detail "initramfs $INITRAMFS: make sure it can resume from $f" ;;
+    esac
+
+    hib_state_write "path=$f" "subvol=$subvol" "fstab=$fstab" "hook=$hook"
+
+    # 4. resume= and resume_offset=.
+    if [ "$DRY_RUN" -eq 1 ] && [ ! -f "$f" ]; then
+        detail "would add: resume=UUID=$(findmnt -no UUID / 2>/dev/null) resume_offset=<offset of $f>"
+    else
+        params="$(hib_resume_params "$f")" || { err "could not read the UUID or offset of $f"; return 1; }
+        kparam_apply "$params" hibernate-setup
+    fi
+
+    # 5. The lid can now hibernate (the lid phase ran before there was a swap).
+    if [ "$LID_SLEEP" = hibernate ] && [ "$DRY_RUN" -eq 0 ]; then
+        lid_sleep_part
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        ok "hibernation would be set up"
+    else
+        ok "hibernation set up: closing the lid suspends and, after $HIBERNATE_DELAY on battery, hibernates"
+    fi
+}
+comp_revert_hibernate_setup() {
+    local f subvol fstab hook params
+    f="$(hib_state_get path)"
+    if [ -z "$f" ]; then
+        detail "hibernate-setup: nothing was set up by the script"
+        return 0
+    fi
+    subvol="$(hib_state_get subvol)"; fstab="$(hib_state_get fstab)"; hook="$(hib_state_get hook)"
+    require_sudo "undo hibernate-setup (swapfile $f, resume=, initramfs)"
+    if [ -f "$f" ]; then
+        params="$(hib_resume_params "$f" || true)"
+        [ -n "$params" ] && kparam_revert "$params" hibernate-setup
+    fi
+    if [ "$BOOTLOADER" = limine ] && [ -f "$(kparam_dropin hibernate-setup)" ]; then
+        remove_installed "$(kparam_dropin hibernate-setup)"
+    fi
+    hib_swap_active "$f" && run_sudo swapoff "$f"
+    if [ "$fstab" = 1 ] && grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab; then
+        local tmp
+        tmp="$(mktemp)"
+        grep -vE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab >"$tmp" || true
+        show_diff /etc/fstab "$tmp"
+        backup_file /etc/fstab
+        run_sudo install -m644 "$tmp" /etc/fstab
+        rm -f "$tmp"
+    fi
+    [ -f "$f" ] && run_sudo rm -f "$f"
+    [ "$subvol" = 1 ] && [ -d "${f%/*}" ] && run_sudo btrfs subvolume delete "${f%/*}"
+    case "$hook" in
+        mkinitcpio)
+            local tmp
+            tmp="$(mktemp)"
+            sed -E '/^[[:space:]]*HOOKS=\(/ s/[[:space:]]resume([[:space:]]|\))/\1/' "$MKINITCPIO_CONF" >"$tmp"
+            if ! cmp -s "$tmp" "$MKINITCPIO_CONF"; then
+                show_diff "$MKINITCPIO_CONF" "$tmp"
+                backup_file "$MKINITCPIO_CONF"
+                run_sudo install -m644 "$tmp" "$MKINITCPIO_CONF"
+                mark_boot_changed
+            fi
+            rm -f "$tmp" ;;
+        dracut) remove_installed "$HIB_DRACUT_CONF"; mark_boot_changed ;;
+    esac
+    [ "$DRY_RUN" -eq 1 ] || run_sudo rm -f "$HIB_STATE"
+    mark_changed
+    if [ "$LID_SLEEP" = hibernate ] && [ "$DRY_RUN" -eq 0 ]; then
+        lid_sleep_part
+    fi
+    ok "hibernate-setup undone: swapfile, resume= and initramfs hook removed"
+}
+
 # --- cleanup of removed components ---------------------------------------------
 # sata-lpm (v9.7) was removed in 9.8: the Apple SSD controller does not support
-# link power saving. If its rule or state is left over, it is removed.
-REMOVED_COMPONENTS=" sata-lpm "
+# link power saving. shell-pause (11.3) was removed in 11.5: it only applied to
+# one particular desktop shell. If their files or state are left over, they
+# are removed.
+REMOVED_COMPONENTS=" sata-lpm shell-pause "
 SATA_LPM_RULE="$SYSROOT/etc/udev/rules.d/90-macbook-sata-lpm.rules"
+SHELL_PAUSE_SERVICE="$SYSROOT/etc/systemd/system/macbook-shell-pause.service"
+SHELL_PAUSE_SCRIPT="$SYSROOT/usr/local/bin/macbook-shell-pause.sh"
 
-removed_leftovers() {
+sata_lpm_leftovers() {
     [ -f "$SATA_LPM_RULE" ] && return 0
-    [ -r "$OPTIONS_STATE" ] && grep -q '^opt_sata_lpm_' "$OPTIONS_STATE" && return 0
-    return 1
+    [ -r "$OPTIONS_STATE" ] && grep -q '^opt_sata_lpm_' "$OPTIONS_STATE"
+}
+shell_pause_leftovers() {
+    [ -f "$SHELL_PAUSE_SERVICE" ] || [ -f "$SHELL_PAUSE_SCRIPT" ] && return 0
+    [ -r "$OPTIONS_STATE" ] && grep -q '^opt_shell_pause_' "$OPTIONS_STATE"
+}
+removed_leftover_names() {
+    sata_lpm_leftovers && printf ' sata-lpm'
+    shell_pause_leftovers && printf ' shell-pause'
+    return 0
+}
+removed_leftovers() { [ -n "$(removed_leftover_names)" ]; }
+
+# Drops the opt_<key>_ lines of a removed component from the state file.
+removed_state_drop() {
+    local key="$1" tmp
+    [ -r "$OPTIONS_STATE" ] && grep -q "^opt_${key}_" "$OPTIONS_STATE" || return 0
+    tmp="$(mktemp)"
+    grep -v "^opt_${key}_" "$OPTIONS_STATE" >"$tmp" || true
+    run_sudo install -Dm644 "$tmp" "$OPTIONS_STATE"
+    rm -f "$tmp"
+    detail "removed ${key//_/-} from ${OPTIONS_STATE#"$SYSROOT"}"
 }
 
 cleanup_removed_components() {
     removed_leftovers || return 0
-    log "cleanup: sata-lpm no longer exists (the Apple SSD does not support SATA link power saving)"
-    require_sudo "remove sata-lpm leftovers"
-    if [ -f "$SATA_LPM_RULE" ]; then
-        remove_installed "$SATA_LPM_RULE"
-        run_sudo_try udevadm control --reload || true
-        detail "removed ${SATA_LPM_RULE#"$SYSROOT"}"
+    if sata_lpm_leftovers; then
+        log "cleanup: sata-lpm no longer exists (the Apple SSD does not support SATA link power saving)"
+        require_sudo "remove sata-lpm leftovers"
+        if [ -f "$SATA_LPM_RULE" ]; then
+            remove_installed "$SATA_LPM_RULE"
+            run_sudo_try udevadm control --reload || true
+            detail "removed ${SATA_LPM_RULE#"$SYSROOT"}"
+        fi
+        removed_state_drop sata_lpm
+        ok "sata-lpm leftovers removed"
     fi
-    if [ -r "$OPTIONS_STATE" ] && grep -q '^opt_sata_lpm_' "$OPTIONS_STATE"; then
-        local tmp
-        tmp="$(mktemp)"
-        grep -v '^opt_sata_lpm_' "$OPTIONS_STATE" >"$tmp" || true
-        run_sudo install -Dm644 "$tmp" "$OPTIONS_STATE"
-        rm -f "$tmp"
-        detail "removed sata-lpm from ${OPTIONS_STATE#"$SYSROOT"}"
+    if shell_pause_leftovers; then
+        log "cleanup: shell-pause no longer exists"
+        require_sudo "remove shell-pause leftovers"
+        # Stopping the service resumes the shell if it had paused it.
+        [ -z "$SYSROOT" ] && { run_sudo_try systemctl disable --now macbook-shell-pause.service || true; }
+        remove_installed "$SHELL_PAUSE_SERVICE"
+        remove_installed "$SHELL_PAUSE_SCRIPT"
+        [ -z "$SYSROOT" ] && { run_sudo_try systemctl daemon-reload || true; }
+        removed_state_drop shell_pause
+        ok "shell-pause leftovers removed"
     fi
-    ok "sata-lpm leftovers removed"
 }
 
 # --- lts / wifi-stable / hissing (v6 implementation) ---------------------------
@@ -6123,7 +6337,7 @@ revert_all() {
         case "$id" in
             # Only if the user enabled them with the script: the LTS kernel or the
             # EQ may be theirs.
-            lts|hissing|wifi-stable|smart|pcie-camera-l1|camera-off|thunderbolt-off|undervolt|zram|hardening|ltr-off|trackpad-idle|shell-pause)
+            lts|hissing|wifi-stable|smart|pcie-camera-l1|camera-off|thunderbolt-off|undervolt|zram|hardening|ltr-off|trackpad-idle|hibernate-setup)
                 # "failed": partially applied and may have left files behind.
                 case "$(option_state "$id")" in enabled|failed) ;; *) continue ;; esac ;;
         esac
@@ -6227,7 +6441,7 @@ main() {
         local o
         for o in ${ENABLE_OPT//,/ }; do
             case "$REMOVED_COMPONENTS" in
-                *" $o "*) warn "$o was removed in 9.8: the SSD of this machine does not support it"; continue ;;
+                *" $o "*) warn "$o no longer exists in this version"; continue ;;
             esac
             enable_option "$o"
         done

@@ -7,4 +7,3 @@ enable macbook-camera-l1.service
 enable macbook-ac-switch.service
 enable macbook-thunderbolt-off.service
 enable macbook-trackpad-idle.service
-enable macbook-shell-pause.service

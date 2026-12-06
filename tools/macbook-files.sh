@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Bruma contributors
 # Generates the default macbook-air-arch-setup files for the bruma-macbook
 # package, with pcie-camera-l1, ac-switch, thunderbolt-off, ltr-off,
-# trackpad-idle and shell-pause enabled by default.
+# and trackpad-idle enabled by default.
 # Usage: tools/macbook-files.sh <macbook-air-arch-setup> packages/bruma-macbook/files
 # Run it again whenever the MacBook script is updated; the files are kept
 # in Git. Prints the boot parameters (KPARAMS) that bruma-setup has to add
@@ -67,21 +67,17 @@ w 755 "$THUNDERBOLT_SCRIPT_PATH" "$THUNDERBOLT_SCRIPT_CONTENT"
 w 644 /etc/systemd/system/macbook-thunderbolt-off.service "$THUNDERBOLT_SERVICE_CONTENT"
 w 755 /usr/lib/systemd/system-sleep/61-macbook-thunderbolt-off "$THUNDERBOLT_SLEEP_CONTENT"
 # Optional, enabled by default since Bruma 2.1 after testing them on the
-# MacBook: ltr-off, trackpad-idle and shell-pause (Package C7/C10
-# with the screen off). Same files as --enable ltr-off,trackpad-idle,shell-pause.
+# MacBook: ltr-off and trackpad-idle (Package C7 with the screen off).
+# Same files as --enable ltr-off,trackpad-idle.
 w 755 "$LTR_SCRIPT_PATH" "$LTR_SCRIPT_CONTENT"
 w 644 /etc/udev/rules.d/91-macbook-ltr-off.rules "$LTR_UDEV_CONTENT"
 w 755 /usr/lib/systemd/system-sleep/62-macbook-ltr-off "$LTR_SLEEP_CONTENT"
 w 755 "$TRACKPAD_SCRIPT_PATH" "$TRACKPAD_SCRIPT_CONTENT"
 w 644 /etc/systemd/system/macbook-trackpad-idle.service "$TRACKPAD_SERVICE_CONTENT"
-w 755 "$SHELL_PAUSE_SCRIPT_PATH" "$SHELL_PAUSE_SCRIPT_CONTENT"
-w 644 /etc/systemd/system/macbook-shell-pause.service "$SHELL_PAUSE_SERVICE_CONTENT"
 # Script state for optional components, so --status and --verify treat them as requested.
 w 644 /etc/macbook-air-options.conf "# Components enabled by macbook-air-arch-setup
 opt_pcie_camera_l1_state=enabled
 opt_ac_switch_state=enabled
 opt_thunderbolt_off_state=enabled
-opt_lts_state=enabled
 opt_ltr_off_state=enabled
-opt_trackpad_idle_state=enabled
-opt_shell_pause_state=enabled"
+opt_trackpad_idle_state=enabled"
