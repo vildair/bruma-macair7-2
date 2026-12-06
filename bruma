@@ -16,6 +16,9 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.7: --verify --test-sleep decides from the kernel log (entry/exit of the sleep,
+# any kernel version), not from how long systemctl took, and waits for the
+# resume services before checking camera L1 and undervolt.
 # 11.6: hibernate-setup reads the HOOKS like mkinitcpio does (sourcing the config
 # and conf.d, so HOOKS=("${arr[@]}") works), puts resume after the unlock hook
 # in a conf.d drop-in, keeps its state step by step and undoes a failed run;
@@ -172,7 +175,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION="11.6"
+SCRIPT_VERSION="11.7"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -3932,7 +3935,45 @@ sleep_exits() {
         journalctl -k -b --since "@$since" -o cat --no-pager -q 2>/dev/null
     else
         journalctl -k -b -o cat --no-pager -q 2>/dev/null
-    fi | grep -c "$pat" || true
+    fi | grep -cE "$pat" || true
+}
+# Kernel messages that mark the start and the end of a sleep. They changed
+# between kernel versions ("PM: hibernation entry" / "PM: hibernation: hibernation entry").
+sleep_pat() {
+    case "$1:$2" in
+        suspend:entry)   echo 'PM: suspend entry' ;;
+        suspend:exit)    echo 'PM: suspend exit' ;;
+        hibernate:entry) echo 'PM: hibernation:? ?(hibernation )?entry' ;;
+        hibernate:exit)  echo 'PM: hibernation:? ?(hibernation )?exit' ;;
+    esac
+}
+# "unix-time kernel message" lines of the sleep start/end since t0 (no host name).
+sleep_marks() {
+    local kind="$1" t0="$2"
+    journalctl -k -b --since "@$t0" -o short-unix --no-pager -q 2>/dev/null \
+        | grep -E "$(sleep_pat "$kind" entry)|$(sleep_pat "$kind" exit)" \
+        | awk '{ ts = $1; sub(/^[^ ]+ [^ ]+ kernel: /, ""); print ts, $0 }' || true
+}
+# Seconds asleep from the marks (entry -> next exit); empty if one is missing.
+sleep_duration() {
+    local kind="$1" marks="$2" en ex
+    en="$(sleep_pat "$kind" entry)"; ex="$(sleep_pat "$kind" exit)"
+    awk -v en="$en" -v ex="$ex" '
+        $0 ~ en { e = $1; have = 1; next }
+        $0 ~ ex && have { printf "%d\n", $1 - e; found = 1; exit }
+        END { if (!found) exit 0 }' <<<"$marks"
+}
+# After resuming, the resume hooks start services (camera L1, undervolt...)
+# that finish a few seconds later: wait for them (max ~20 s) before checking.
+sleep_wait_resume() {
+    local i busy
+    sleep 3
+    for i in $(seq 1 17); do
+        busy="$(systemctl list-units --state=activating --no-legend --plain 'macbook-*' 'intel-undervolt*' 2>/dev/null | awk '{ print $1 }')"
+        [ -n "$busy" ] || break
+        sleep 1
+    done
+    sleep 1
 }
 SLEEP_ERR_RE='failed to (suspend|resume)|PM: .*failed|Freezing .*failed|Failed to (suspend|hibernate)|hibernation failed'
 # Is hibernation really set up? disk swap + resume= in the boot command line.
@@ -3943,10 +3984,7 @@ wifi_present() { ls /sys/class/net/*/wireless >/dev/null 2>&1; }
 # Checks after a test: errors in the kernel log, WiFi and trackpad.
 # Prints the problems (nothing if everything is fine).
 sleep_checks() {
-    local kind="$1" t0="$2" pat n
-    case "$kind" in suspend) pat='PM: suspend exit' ;; *) pat='PM: hibernation exit' ;; esac
-    n="$(sleep_exits "$pat" "$t0")"
-    [ "${n:-0}" -ge 1 ] || echo "the kernel log does not show the $kind completing"
+    local kind="$1" t0="$2"
     journalctl -k -b --since "@$t0" -o cat --no-pager -q 2>/dev/null | grep -iE "$SLEEP_ERR_RE" | head -3
     if ! wifi_present; then
         echo "no WiFi interface after resuming"
@@ -3968,18 +4006,34 @@ sleep_test_one() {
     root_n rtcwake -m no -s "$wake" >/dev/null 2>&1 \
         || detail "no RTC alarm available: wake it by hand (lid or power button)"
     out="$(root_n systemctl "$kind" 2>&1)" || rc=$?
+    # systemctl returns as soon as the request is accepted, not when the sleep
+    # ends: the kernel log decides. Wait for the end of the sleep (max wake+30 s).
+    local w=0 marks dur
+    while [ "$rc" -eq 0 ] && [ "$w" -lt $((wake + 30)) ] \
+          && [ "$(sleep_exits "$(sleep_pat "$kind" exit)" "$t0")" -lt 1 ]; do
+        sleep 1; w=$((w + 1))
+    done
     t1="$(date +%s)"
-    sleep 4
+    sleep_wait_resume
+    marks="$(sleep_marks "$kind" "$t0")"
+    logonly "--- $kind test: kernel log marks used to decide (unix time, message), asked sleep ${wake} s"
+    logonly "$marks"
+    dur="$(sleep_duration "$kind" "$marks")"
     problems="$(sleep_checks "$kind" "$t0")"
     if [ "$rc" -ne 0 ]; then
         problems="systemctl $kind failed: ${out:-code $rc}"$'\n'"$problems"
-    elif [ $((t1 - t0)) -lt 3 ]; then
-        problems="it came back after $((t1 - t0)) s: it did not really sleep"$'\n'"$problems"
+    elif ! grep -qE "$(sleep_pat "$kind" entry)" <<<"$marks"; then
+        problems="the kernel log does not show the $kind starting: it did not sleep"$'\n'"$problems"
+    elif [ -z "$dur" ]; then
+        problems="the kernel log does not show the $kind completing"$'\n'"$problems"
+    elif [ "$dur" -lt 3 ]; then
+        problems="it slept only $dur s: it woke up at once"$'\n'"$problems"
     fi
+    logonly "--- $kind test: decision: asleep ${dur:-?} s (wall clock $((t1 - t0)) s)"
     problems="$(grep -v '^$' <<<"$problems" || true)"
     if [ -z "$problems" ]; then
-        ok "$kind: OK (asleep $((t1 - t0)) s, no errors in the kernel log, WiFi and trackpad back)"
-        sleep_state_put "$kind" OK "slept-$((t1 - t0))s"
+        ok "$kind: OK (asleep ${dur} s by the kernel log, no errors, WiFi and trackpad back)"
+        sleep_state_put "$kind" OK "slept-${dur}s"
         return 0
     fi
     err "$kind: FAILED"
@@ -4028,7 +4082,7 @@ sleep_test_run() {
 sleep_report() {
     local st res n rc=0
     # suspend
-    st="$(sleep_state_get suspend)"; n="$(sleep_exits 'PM: suspend exit')"
+    st="$(sleep_state_get suspend)"; n="$(sleep_exits "$(sleep_pat suspend exit)")"
     if [ -n "$st" ]; then
         res="$(awk '{ print $3 }' <<<"$st")"
         if [ "$res" = OK ]; then
@@ -4068,7 +4122,7 @@ sleep_report() {
     else
         ok "hibernation: resume= and resume_offset= match the swapfile"
     fi
-    st="$(sleep_state_get hibernate)"; n="$(sleep_exits 'PM: hibernation exit')"
+    st="$(sleep_state_get hibernate)"; n="$(sleep_exits "$(sleep_pat hibernate exit)")"
     if [ -n "$st" ]; then
         res="$(awk '{ print $3 }' <<<"$st")"
         if [ "$res" = OK ]; then
