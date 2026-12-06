@@ -1,0 +1,12 @@
+[Unit]
+Description=Pausar el shell del escritorio con la pantalla apagada (MacBookAir7,2)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/macbook-shell-pause.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

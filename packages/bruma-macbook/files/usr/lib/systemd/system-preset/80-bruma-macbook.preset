@@ -1,0 +1,10 @@
+# Servicios del MacBook que Bruma activa de serie. bruma-setup los activa con
+# "systemctl preset"; desactivarlos a mano con systemctl se respeta.
+enable macbook-no-lid-wake.service
+enable intel_pstate-profile-hook.service
+enable mbpfan.service
+enable macbook-camera-l1.service
+enable macbook-ac-switch.service
+enable macbook-thunderbolt-off.service
+enable macbook-trackpad-idle.service
+enable macbook-shell-pause.service

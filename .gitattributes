@@ -1,0 +1,9 @@
+# Todo lo que se ejecuta o se empaqueta dentro de Linux debe ir con LF,
+# aunque Git en Windows tenga core.autocrlf=true.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.iso binary
+*.webp binary
+*.ttf binary

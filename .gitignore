@@ -1,0 +1,15 @@
+# Directorios de trabajo y resultados de makepkg
+packages/*/src/
+packages/*/pkg/
+*.pkg.tar.*
+*.db.tar.*
+*.files.tar.*
+*.log
+
+# Copias y temporales
+*.bundle
+*.bak
+*.orig
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+[Unit]
+Description=Recuperar L1/C6 de la cámara después de suspensión
+After=suspend.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/macbook-camera-l1.sh resume

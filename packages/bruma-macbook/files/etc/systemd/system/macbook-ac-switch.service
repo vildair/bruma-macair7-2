@@ -1,0 +1,11 @@
+[Unit]
+Description=Perfil de energía según el cargador (MacBook Air)
+After=power-profiles-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/macbook-ac-switch.sh
+TimeoutStartSec=10
+
+[Install]
+WantedBy=power-profiles-daemon.service

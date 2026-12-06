@@ -1,0 +1,12 @@
+[Unit]
+Description=Dormir el trackpad del MacBookAir7,2 con la pantalla apagada
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/macbook-trackpad-idle.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

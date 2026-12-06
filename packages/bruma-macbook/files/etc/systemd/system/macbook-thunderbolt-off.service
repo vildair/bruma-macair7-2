@@ -1,0 +1,11 @@
+[Unit]
+Description=Desactivar Thunderbolt 2 en MacBookAir7,2
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/macbook-thunderbolt-off.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

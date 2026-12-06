@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mantiene Thunderbolt retirado después de suspensión. Generado por macbook-air-arch-setup.
+[ "$1" = post ] || exit 0
+# Si pcie-camera-l1 o camera-off están habilitados, su coordinador hace el
+# rescan y retira Thunderbolt AL FINAL. No ejecutar dos hooks en paralelo:
+# hace perder C6.
+if systemctl is-enabled --quiet macbook-camera-l1.service 2>/dev/null \
+    || systemctl is-enabled --quiet macbook-camera-off.service 2>/dev/null; then
+    exit 0
+fi
+/usr/local/bin/macbook-thunderbolt-off.sh
+exit 0

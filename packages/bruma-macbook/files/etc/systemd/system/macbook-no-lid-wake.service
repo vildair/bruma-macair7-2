@@ -1,0 +1,11 @@
+[Unit]
+Description=Despertares del MacBookAir7,2 (abrir la tapa sí, USB no)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/macbook-no-lid-wake.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

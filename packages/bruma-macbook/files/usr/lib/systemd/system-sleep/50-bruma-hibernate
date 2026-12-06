@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Bruma contributors
+# Bruma: wl y facetimehd no sobreviven a la hibernación en el MacBookAir7,2
+# (se cuelga al escribir la imagen); se descargan antes y se recargan después.
+# La cámara la recarga el coordinador pcie-camera-l1 (60-macbook-camera-l1)
+# si está activo. systemd solo lee esta carpeta, no /etc/systemd/system-sleep.
+# Tras recargar wl se reinicia wpa_supplicant: si wl estuvo fuera mucho rato
+# no vuelve a coger la interfaz («couldn't grab this interface») y no hay WiFi.
+case "$2" in hibernate|hybrid-sleep|suspend-then-hibernate) ;; *) exit 0 ;; esac
+case "$1" in
+  pre)
+    rmmod facetimehd 2>/dev/null
+    rmmod wl 2>/dev/null
+    ;;
+  post)
+    modprobe wl
+    systemctl --no-block try-restart wpa_supplicant.service
+    systemctl is-enabled --quiet macbook-camera-l1.service 2>/dev/null || modprobe facetimehd
+    ;;
+esac
+exit 0

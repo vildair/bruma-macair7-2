@@ -1,0 +1,2 @@
+# Generado por macbook-air-arch-setup: ahorro en USB internos.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="8406", TEST=="power/control", ATTR{power/control}="auto"

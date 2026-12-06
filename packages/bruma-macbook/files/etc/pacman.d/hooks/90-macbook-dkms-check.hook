@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/src/*/dkms.conf
+
+[Action]
+Description = Comprobando módulos DKMS del MacBook (wl, facetimehd)...
+When = PostTransaction
+Exec = /usr/local/bin/macbook-dkms-check.sh

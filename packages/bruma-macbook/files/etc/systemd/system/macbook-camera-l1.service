@@ -1,0 +1,11 @@
+[Unit]
+Description=L1 de la cámara FaceTime HD para recuperar C6
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/macbook-camera-l1.sh boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

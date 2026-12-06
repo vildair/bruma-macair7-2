@@ -1,0 +1,12 @@
+[Unit]
+Description=Intel P-State profile hook para power-profiles-daemon
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/intel_pstate-profile-hook.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target power-profiles-daemon.service

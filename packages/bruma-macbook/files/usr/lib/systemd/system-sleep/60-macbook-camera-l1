@@ -1,0 +1,6 @@
+#!/bin/sh
+# Recupera L1/C6 después de suspensión sin retrasar el desbloqueo.
+# Generado por macbook-air-arch-setup.
+[ "$1" = post ] || exit 0
+systemctl start --no-block macbook-camera-l1-resume.service
+exit 0

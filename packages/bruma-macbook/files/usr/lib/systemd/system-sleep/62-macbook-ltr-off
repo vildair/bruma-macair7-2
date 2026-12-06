@@ -1,0 +1,5 @@
+#!/bin/sh
+# Repite ltr-off al volver de suspender o hibernar. Generado por macbook-air-arch-setup.
+[ "$1" = post ] || exit 0
+/usr/local/bin/macbook-ltr-off.sh
+exit 0
