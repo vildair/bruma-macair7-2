@@ -1,5 +1,5 @@
 [Unit]
-Description=Intel P-State profile hook para power-profiles-daemon
+Description=Intel P-State profile hook for power-profiles-daemon
 StartLimitIntervalSec=0
 
 [Service]

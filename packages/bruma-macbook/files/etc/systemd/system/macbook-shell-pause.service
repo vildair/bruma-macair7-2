@@ -1,5 +1,5 @@
 [Unit]
-Description=Pausar el shell del escritorio con la pantalla apagada (MacBookAir7,2)
+Description=Pause the desktop shell while the screen is off (MacBookAir7,2)
 After=systemd-udevd.service
 
 [Service]

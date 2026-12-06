@@ -1,61 +1,77 @@
-# bruma-mac
+# bruma-macair7-2
 
-Ajustes para que un **MacBook Air de 13" de 2015 (MacBookAir7,2)** funcione
-bien con **CachyOS** (o Arch), empaquetados para pacman. Parte del script
-`macbook-air-arch-setup`, que va incluido.
+Tweaks that make a **13" MacBook Air from 2015 (MacBookAir7,2)** run well on
+an **Arch-based** system, packaged for pacman. Built on the
+`macbook-air-arch-setup` script, which is included.
 
-> Estado: en desarrollo. El paquete es un borrador sin construir. Solo se ha
-> probado en un MacBookAir7,2.
+> Status: work in progress. The package is an untested draft. Only tested on
+> a MacBookAir7,2.
 
-## Qué lleva
+## What it does
 
-- WiFi BCM4360 (`wl`), cámara FaceTime HD (`facetimehd`) y ventilador (`mbpfan`).
-- Teclas Fn, tapa y UPower.
-- i915 (FBC + IPS), `intel_pstate` y perfil de energía según el cargador.
-- Ahorro de energía para llegar a Package C6/C7: ASPM, L1 de la cámara,
-  Thunderbolt apagado, sin LTR, trackpad dormido y Noctalia en pausa con la
-  pantalla apagada.
-- Suspensión e hibernación: al cerrar la tapa suspende y, tras una hora con
-  batería, hiberna. Antes de hibernar descarga `wl` y `facetimehd`.
-- Aviso de pacman si `wl` o `facetimehd` no compilan para un kernel.
+- BCM4360 WiFi (`wl`), FaceTime HD camera (`facetimehd`) and fan (`mbpfan`).
+- Fn keys, lid and UPower.
+- i915 (FBC + IPS), `intel_pstate` and a power profile that follows the charger.
+- Power saving to reach Package C6/C7: ASPM, camera L1, Thunderbolt off,
+  no LTR, trackpad asleep and Noctalia paused while the screen is off.
+- Suspend and hibernate: closing the lid suspends and, after one hour on
+  battery, hibernates. `wl` and `facetimehd` are unloaded before hibernating.
+- A pacman warning if `wl` or `facetimehd` fail to build for a kernel.
 
-## Estructura
+## Requirements
 
-| Ruta | Contenido |
+- A MacBookAir7,2 (13" MacBook Air, early 2015).
+- An Arch-based system with `pacman` and `systemd` (logind, sleep, presets).
+- Headers for every installed kernel: `broadcom-wl-dkms` and
+  `facetimehd-dkms` are built with DKMS.
+- The repo packages listed in `depends` of the PKGBUILD, plus `base-devel`
+  and `git` to build the AUR packages in `packages/aur.tsv` (`mbpfan`,
+  `facetimehd-dkms`, `facetimehd-firmware`).
+- A boot loader where you can add kernel parameters (the script handles
+  limine, GRUB, systemd-boot and rEFInd).
+- zram already set up: the sysctl profile (`vm.swappiness=180`) assumes it.
+- A swapfile at least as large as RAM, with `resume=` and `resume_offset=`,
+  because closing the lid suspends and then hibernates.
+
+Optional: shell-pause only acts on Noctalia, and the monthly scrub timer only
+applies to btrfs.
+
+## Layout
+
+| Path | Contents |
 |---|---|
-| `packages/bruma-macbook/` | PKGBUILD y `files/`, los ficheros que instala |
-| `packages/aur.tsv` | Paquetes de AUR que necesita (mbpfan, facetimehd), a un commit fijo |
-| `tools/macbook-files.sh` | Genera `files/` a partir de `macbook-air-arch-setup` |
-| `tools/setup-wsl.ps1` | Prepara Arch en WSL2 para construir desde Windows |
+| `packages/bruma-macbook/` | PKGBUILD and `files/`, the files it installs |
+| `packages/aur.tsv` | AUR packages it needs (mbpfan, facetimehd), pinned to a commit |
+| `tools/macbook-files.sh` | Generates `files/` from `macbook-air-arch-setup` |
 
-## Instalación (pendiente)
+## Installation (to do)
 
-El paquete no lo hace todo: falta un paso de instalación que
+The package does not do everything. An install step is still missing that will:
 
-1. compile los paquetes de `packages/aur.tsv` y `bruma-macbook`;
-2. añada a la línea de arranque `intel_pstate=active pcie_aspm=force
-   pcie_aspm.policy=powersave`;
-3. cree el subvolumen `@swap` con un swapfile del tamaño de la RAM y añada
-   `resume=` y `resume_offset=` a la línea de arranque (con confirmación);
-4. active los servicios con `systemctl preset` (ver
-   `files/usr/lib/systemd/system-preset/`), más `btrfs-scrub@-.timer`;
-5. ponga `vm.swappiness=180` en una copia de `30-zram.rules` de
-   `cachyos-settings` en `/etc/udev/rules.d`.
+1. build the packages in `packages/aur.tsv` and `bruma-macbook`;
+2. add `intel_pstate=active pcie_aspm=force pcie_aspm.policy=powersave` to
+   the kernel command line;
+3. create an `@swap` subvolume with a swapfile as large as RAM and add
+   `resume=` and `resume_offset=` to the kernel command line (asking first);
+4. enable the services with `systemctl preset` (see
+   `files/usr/lib/systemd/system-preset/`), plus `btrfs-scrub@-.timer`;
+5. make sure no other rule (for example a zram udev rule) overrides
+   `vm.swappiness=180`.
 
-Antes hay que comprobar en el MacBook qué deja un CachyOS recién instalado
-(gestor de arranque, subvolúmenes y snapper).
+Before that, we need to check on the MacBook what a fresh install leaves
+behind (boot loader, subvolumes and snapper).
 
-## Construir
+## Building
 
-En un Arch o CachyOS (o en Arch dentro de WSL2):
+On an Arch-based system:
 
 ```sh
 cd packages/bruma-macbook && makepkg
 ```
 
-## Licencia
+## License
 
-GPL-3.0-only (ver [`LICENSE`](LICENSE)). El firmware de la cámara FaceTime HD
-(`facetimehd-firmware`) se extrae de un driver de Apple al construir el
-paquete en el equipo: no está en este repositorio y no se puede
-redistribuir.
+GPL-3.0-only (see [`LICENSE`](LICENSE)). The FaceTime HD camera firmware
+(`facetimehd-firmware`) is extracted from an Apple driver when the package is
+built on the machine: it is not in this repository and may not be
+redistributed.

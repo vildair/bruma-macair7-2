@@ -1,5 +1,5 @@
 [Unit]
-Description=Recuperar L1/C6 de la cámara después de suspensión
+Description=Recover camera L1/C6 after suspend
 After=suspend.target
 
 [Service]

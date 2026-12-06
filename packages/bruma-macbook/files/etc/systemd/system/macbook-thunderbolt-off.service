@@ -1,5 +1,5 @@
 [Unit]
-Description=Desactivar Thunderbolt 2 en MacBookAir7,2
+Description=Disable Thunderbolt 2 on MacBookAir7,2
 After=systemd-modules-load.service
 
 [Service]

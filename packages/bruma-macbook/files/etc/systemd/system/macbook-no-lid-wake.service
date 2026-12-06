@@ -1,5 +1,5 @@
 [Unit]
-Description=Despertares del MacBookAir7,2 (abrir la tapa sí, USB no)
+Description=MacBookAir7,2 wakeups (opening the lid yes, USB no)
 After=multi-user.target
 
 [Service]

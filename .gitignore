@@ -1,4 +1,4 @@
-# Directorios de trabajo y resultados de makepkg
+# makepkg work directories and output
 packages/*/src/
 packages/*/pkg/
 *.pkg.tar.*
@@ -6,7 +6,7 @@ packages/*/pkg/
 *.files.tar.*
 *.log
 
-# Copias y temporales
+# Backups and temporary files
 *.bundle
 *.bak
 *.orig

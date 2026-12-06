@@ -1,14 +1,13 @@
-# Paquetes que no están ni en los repos de CachyOS ni en los oficiales de Arch
-# (casi todos de AUR). bruma-setup los compilará en el equipo a un commit fijo
-# de su repo, antes de instalar bruma-base.
+# Packages that are not in the official Arch repos
+# (mostly AUR). The install step builds them on the machine, pinned to a
+# commit of their repo, before installing bruma-macbook.
 #
-# Columnas (separadas por TAB):
-#   nombre  commit  [url-git  subdirectorio  deps-de-build]
-# url-git: por defecto, el repo de AUR del paquete ("-" = por defecto).
-# subdirectorio: dónde está el PKGBUILD dentro del repo ("-" = la raíz).
-# deps-de-build: paquetes que el build() necesita además de los makedepends,
-#   separados por comas.
-# Orden: un paquete que depende de otro de esta lista va después.
+# Columns (TAB-separated):
+#   name  commit  [git-url  subdirectory  build-deps]
+# git-url: defaults to the package's AUR repo ("-" = default).
+# subdirectory: where the PKGBUILD lives in the repo ("-" = root).
+# build-deps: packages build() needs besides makedepends, comma-separated.
+# Order: a package that depends on another one in this list comes after it.
 mbpfan	372e9df8c9e97d8e83b4df3bc543bfb06a3c21f0
 facetimehd-firmware	3cf07f097e9666511118d61d13f04071f95e927a
 facetimehd-dkms	ca34f817216017b9d51e3bde6f7c5af281766a35

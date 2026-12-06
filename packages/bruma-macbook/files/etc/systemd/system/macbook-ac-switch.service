@@ -1,5 +1,5 @@
 [Unit]
-Description=Perfil de energía según el cargador (MacBook Air)
+Description=Power profile per charger state (MacBook Air)
 After=power-profiles-daemon.service
 
 [Service]

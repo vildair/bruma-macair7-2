@@ -1,5 +1,5 @@
 [Unit]
-Description=L1 de la cámara FaceTime HD para recuperar C6
+Description=FaceTime HD camera L1 to recover C6
 After=systemd-modules-load.service
 
 [Service]

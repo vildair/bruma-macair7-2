@@ -1,10 +1,10 @@
 #!/bin/sh
-# Devuelve el control del ventilador al SMC cuando mbpfan para o falla.
-# Sin esto, si mbpfan muere con el equipo caliente el ventilador se queda
-# en la última velocidad escrita y el SMC no recupera el mando.
+# Hands fan control back to the SMC when mbpfan stops or fails.
+# Without this, if mbpfan dies while the machine is hot the fan stays at
+# the last speed written and the SMC does not take over again.
 #
-# Interfaz clásica de applesmc (la que usa mbpfan): fan1_manual=0 es el modo
-# automático del firmware.
+# Classic applesmc interface (the one mbpfan uses): fan1_manual=0 is the
+# automatic mode of the firmware.
 if [ -e /sys/devices/platform/applesmc.768/fan1_manual ]; then
     for f in /sys/devices/platform/applesmc.768/fan*_manual; do
         [ -w "$f" ] || continue
@@ -12,8 +12,8 @@ if [ -e /sys/devices/platform/applesmc.768/fan1_manual ]; then
     done
     exit 0
 fi
-# Interfaz hwmon: pwm1_enable=2 es el modo automático del firmware.
-# Solo el hwmon de applesmc: no se tocan ventiladores de otros dispositivos.
+# hwmon interface: pwm1_enable=2 is the automatic mode of the firmware.
+# Only the applesmc hwmon: fans of other devices are left alone.
 for h in /sys/class/hwmon/hwmon*; do
     [ "$(cat "$h/name" 2>/dev/null)" = applesmc ] || continue
     for f in "$h"/pwm*_enable; do

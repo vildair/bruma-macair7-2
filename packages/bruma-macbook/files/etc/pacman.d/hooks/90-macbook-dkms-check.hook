@@ -6,6 +6,6 @@ Target = usr/lib/modules/*/vmlinuz
 Target = usr/src/*/dkms.conf
 
 [Action]
-Description = Comprobando módulos DKMS del MacBook (wl, facetimehd)...
+Description = Checking the MacBook DKMS modules (wl, facetimehd)...
 When = PostTransaction
 Exec = /usr/local/bin/macbook-dkms-check.sh

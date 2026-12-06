@@ -1,5 +1,5 @@
 [Unit]
-Description=Dormir el trackpad del MacBookAir7,2 con la pantalla apagada
+Description=Put the MacBookAir7,2 trackpad to sleep while the screen is off
 After=systemd-udevd.service
 
 [Service]
