@@ -6295,7 +6295,7 @@ hib_mkinitcpio_hooks() {
     [ "${#files[@]}" -gt 0 ] || return 0
     # Like mkinitcpio: source the files in order in a clean subshell and read
     # the resulting HOOKS array (handles HOOKS=("${other[@]}") and the like).
-    res="$(env -i bash -c 'set +eu; for f in "$@"; do . "$f" >/dev/null 2>&1; done; printf "%s\n" "${HOOKS[*]}"' _ "${files[@]}" 2>/dev/null)" || res=""
+    res="$(env -i PATH="$PATH" timeout 20 bash -c 'set +eu; add_file() { :; }; add_module() { :; }; add_binary() { :; }; add_runscript() { :; }; for f in "$@"; do . "$f" >/dev/null 2>&1 || true; done; printf "%s\n" "${HOOKS[*]}"' _ "${files[@]}" 2>/dev/null)" || res=""
     if [ -z "${res// }" ]; then
         # Fallback: read the last literal HOOKS=( ... ).
         local h
