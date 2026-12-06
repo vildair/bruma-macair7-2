@@ -16,6 +16,10 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.6: hibernate-setup reads the HOOKS like mkinitcpio does (sourcing the config
+# and conf.d, so HOOKS=("${arr[@]}") works), puts resume after the unlock hook
+# in a conf.d drop-in, keeps its state step by step and undoes a failed run;
+# detailed logs (diagnostics, command output, call stack) and --debug.
 # 11.5: renamed to bruma: config, state, manifest and backups move once from
 # /etc/macbook-air* to /etc/bruma* (and the logs to ~/.local/state/bruma); the
 # headers of generated files say bruma. English by default (help, messages
@@ -168,7 +172,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION=11.5
+SCRIPT_VERSION="11.6"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -6263,7 +6267,7 @@ hib_swap_active() { awk -v f="$1" 'NR > 1 && $1 == f { found = 1 } END { exit !f
 # /etc wins), in name order; the last HOOKS=( ... ) found wins.
 MKINITCPIO_CONF_D="$SYSROOT/etc/mkinitcpio.conf.d"
 MKINITCPIO_CONF_D_LIB="$SYSROOT/usr/lib/mkinitcpio.conf.d"
-HIB_MK_DROPIN="$MKINITCPIO_CONF_D/99-macbook-resume.conf"
+HIB_MK_DROPIN="$MKINITCPIO_CONF_D/99-bruma-resume.conf"
 hib_hooks_in() {
     [ -r "$1" ] || return 0
     awk '
@@ -6286,12 +6290,17 @@ hib_mk_files() {
     done | sort -k1,1 -k2,2r | awk '!seen[$1]++ { print $2 }' | awk -F/ '{ print $NF " " $0 }' | sort -s -k1,1 | cut -d' ' -f2-
 }
 hib_mkinitcpio_hooks() {
-    local f h res=""
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        h="$(hib_hooks_in "$f")"
-        [ -z "$h" ] || res="$h"
-    done < <(hib_mk_files)
+    local f res="" files=()
+    while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done < <(hib_mk_files)
+    [ "${#files[@]}" -gt 0 ] || return 0
+    # Like mkinitcpio: source the files in order in a clean subshell and read
+    # the resulting HOOKS array (handles HOOKS=("${other[@]}") and the like).
+    res="$(env -i bash -c 'set +eu; for f in "$@"; do . "$f" >/dev/null 2>&1; done; printf "%s\n" "${HOOKS[*]}"' _ "${files[@]}" 2>/dev/null)" || res=""
+    if [ -z "${res// }" ]; then
+        # Fallback: read the last literal HOOKS=( ... ).
+        local h
+        for f in "${files[@]}"; do h="$(hib_hooks_in "$f")"; [ -z "$h" ] || res="$h"; done
+    fi
     printf '%s\n' "$res"
 }
 # The HOOKS with "resume" in the right place: after encrypt/lvm2/... (the
@@ -6444,7 +6453,8 @@ comp_apply_hibernate_setup() {
                 local tmp newh cur
                 cur="$(hib_mkinitcpio_hooks)"
                 newh="$(hib_hooks_with_resume "$cur")" || {
-                    err "could not place the resume hook: HOOKS ($cur) has neither filesystems nor udev; add it by hand"
+                    err "could not place the resume hook: the HOOKS in use ('$cur') have neither filesystems nor udev, or could not be read"
+                    detail "by hand: add 'resume' to HOOKS after the unlock hooks (encrypt, lvm2...) and before filesystems, in a file of /etc/mkinitcpio.conf.d/, then regenerate the initramfs"
                     bruma_trap_err
                     comp_revert_hibernate_setup || true
                     return 1
