@@ -141,13 +141,13 @@
 # LOG: ~/.local/state/bruma/ · BACKUPS: /var/backups/bruma/
 #
 # Usage:
-#   ./bruma --status [--json]
-#   ./bruma --dry-run --diff
-#   ./bruma               # interactive (menu)
-#   ./bruma --auto        # unattended
-#   ./bruma --verify      # after rebooting
-#   ./bruma --enable undervolt  /  --disable thunderbolt-off
-#   ./bruma --revert [--revert-wifi]
+#   bash bruma --status [--json]
+#   bash bruma --dry-run --diff
+#   bash bruma               # interactive (menu)
+#   bash bruma --auto        # unattended
+#   bash bruma --verify      # after rebooting
+#   bash bruma --enable undervolt  /  --disable thunderbolt-off
+#   bash bruma --revert [--revert-wifi]
 #
 # Runs as your user (not with sudo); asks for sudo when it needs it.
 #
@@ -160,8 +160,10 @@ set -euo pipefail
 # /etc/bruma.conf (or the --config file). Flags override it.
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="bruma"
-# How to call this script again in the tips it prints (./bruma or the path used).
-SELF="$0"; case "$SELF" in */*) ;; *) SELF="./$SELF" ;; esac
+# How the tips it prints call this script again (works without the executable bit).
+SELF="bash $0"
+# A downloaded file is not executable: make it so (best effort), so ./bruma also works.
+[ -f "$0" ] && [ ! -x "$0" ] && [ "${MBA_SOURCE_ONLY:-0}" != 1 ] && { chmod u+x "$0" 2>/dev/null || true; }
 # Signature of generated files: no version, so that a new script version
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.

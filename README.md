@@ -21,8 +21,9 @@ the tweaks.
 - i915 (FBC + IPS), `intel_pstate` and a power profile that follows the charger.
 - Power saving to reach Package C6/C7: ASPM, camera L1, Thunderbolt off,
   no LTR and trackpad asleep while the screen is off.
-- Suspend and hibernate: closing the lid suspends and, after one hour on
-  battery, hibernates. `wl` and `facetimehd` are unloaded before hibernating.
+- Suspend and hibernate: closing the lid suspends and, after `HIBERNATE_DELAY`
+  (one hour by default) on battery, hibernates. `wl` and `facetimehd` are
+  unloaded before hibernating.
 - A pacman warning if `wl` or `facetimehd` fail to build for a kernel.
 
 ## Requirements
@@ -34,7 +35,8 @@ the tweaks.
   limine, GRUB, systemd-boot and rEFInd).
 - For hibernation: a disk swap at least as large as RAM, with `resume=` on
   the kernel command line. If you do not have one, `--enable hibernate-setup`
-  creates it (see below); without it the lid only suspends.
+  creates it (see [Hibernation](#hibernation)); without it the lid only
+  suspends.
 
 Everything else is installed by the script itself, from the official
 repositories and, for `mbpfan`, `facetimehd-dkms` and `facetimehd-firmware`,
@@ -42,9 +44,7 @@ from the AUR (it installs `base-devel` and `git` for that, plus the headers of
 every installed kernel for DKMS). Nothing is hosted in this repository except
 the script.
 
-Optional: the monthly scrub timer only applies to btrfs.
-
-## Quick install
+## Install
 
 On the MacBook, as your normal user (not root: the script asks for the
 password when it needs it):
@@ -53,22 +53,61 @@ password when it needs it):
 curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma && bash bruma
 ```
 
-It downloads `bruma` to the current folder and runs it: it
-detects the hardware, shows a menu with the components and only applies what
-is missing. Run it again later with `--status`, or with `--verify` after
-rebooting: it measures for 10 s how deep the CPU sleeps (package PC2..PC10 and cores
-C1..C7) and reports the deepest state reached. It installs `turbostat` for that.
-`--verify` also tells you whether suspend and hibernation have been tested
-("pending" if not) and `--verify --test-sleep` really tests them: after asking,
-it suspends for ~20 s (and hibernates, if set up), checks the kernel log, WiFi
-and trackpad, and remembers the result with its date.
-When something needs root, the script asks for your password once and keeps it
-for the whole run; without it those checks are reported as unconfirmed.
+It downloads `bruma` to the current folder and runs it: it detects the
+hardware, shows a menu with the components and only applies what is missing.
+Reboot afterwards. To update, run the same line again.
 
-### Hibernation
+## Usage
 
-Closing the lid suspends and, after one hour on battery (`HIBERNATE_DELAY` in
-`/etc/bruma.conf`, e.g. `30min`), hibernates. If the
+Run these from the folder where you downloaded it (`bash bruma ...`):
+
+| Command | What it does |
+|---|---|
+| `--dry-run --diff` | Shows what would change, file by file, without touching anything. |
+| `--status` | Detected hardware and the state of every component (`--json` for scripts). |
+| `--enable A,B` / `--disable A,B` | Turns components on or off. Your choice is remembered; disabling undoes that component. |
+| `--auto` | No menu and no questions: applies the saved selection or the defaults. |
+| `--verify` | After rebooting: checks that what was configured is active and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. |
+| `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. |
+| `--revert` | Removes everything the script installed (it keeps the WiFi configuration unless you add `--revert-wifi`, because without it you have no WiFi after rebooting). |
+
+Whatever needs root, the script asks for your password once and keeps it for
+the whole run; without it those checks are shown as unconfirmed. Before
+changing anything it takes a snapper or Timeshift snapshot if there is one,
+and it backs up every file it modifies (`/var/backups/bruma`). The log of
+every run is in `~/.local/state/bruma`.
+
+## Components
+
+`bash bruma --status` shows them all. Default is on unless stated:
+
+| Component | What it does |
+|---|---|
+| `zram`, `sysctl` | Compressed swap in RAM if there is none; vm settings for it. |
+| `i915`, `fstab` | GPU power saving (FBC + IPS); `lazytime` on the root filesystem. |
+| `pstate`, `pstate-hook` | `intel_pstate=active`; turbo and frequency limits per power profile. |
+| `ac-switch` | Power profile changes by itself when you plug or unplug the charger. |
+| `pcie-aspm` | Forces ASPM at boot: needed for the deep sleep states. |
+| `pcie-camera-l1` | Camera link power saving, restored after every suspend. Excludes `camera-off`. |
+| `ltr-off` | Removes LTR from WiFi and camera so the package reaches PC7. |
+| `trackpad-idle` | Trackpad asleep while the screen is off (experimental). |
+| `thunderbolt-off` | Turns Thunderbolt 2 off. **You lose the Thunderbolt port and the mini DisplayPort output.** |
+| `usb-autosuspend` | Power saving on the internal SD card reader. |
+| `dkms-check` | Pacman warning if `wl` or `facetimehd` fail to build. |
+| `btrfs-scrub`, `smart`, `turbostat` | Monthly btrfs scrub; SSD health in `--status`; C-state report in `--verify`. |
+| `camera-off` (off) | Removes the camera from the bus. **The camera stops working.** |
+| `lts` (off) | Installs a fallback LTS kernel. |
+| `hibernate-setup` (off) | Creates the swapfile and `resume=` for hibernation. |
+| `undervolt` (off) | CPU/cache -40 mV, GPU -20 mV. Experimental. |
+| `mitigations` (off) | `mitigations=off`: faster, **less secure**. |
+| `hardening` (off) | Security sysctl: restricts BPF, kernel pointers and dmesg. |
+| `wifi-stable` (off) | Reloads `wl` after suspend. |
+| `freezes` (off) | `intel_idle.max_cstate=1`, only if you have real freezes. |
+| `hissing` (off) | PipeWire equalizer for the treble hiss. |
+
+## Hibernation
+
+Closing the lid suspends and, after one hour on battery, hibernates. If the
 system already has a disk swap with `resume=`, nothing else is needed. If it
 has none, the lid only suspends until you run:
 
@@ -81,8 +120,32 @@ subvolume, left out of snapshots; otherwise `/swapfile`), adds it to
 `/etc/fstab`, adds `resume=` and `resume_offset=` to the kernel command line
 and the resume hook to the initramfs (mkinitcpio or dracut). It backs up
 every file it changes, `--dry-run` shows the steps first and
-`--disable hibernate-setup` undoes it. `LID_SLEEP` and `HIBERNATE_DELAY` in
-`/etc/bruma.conf` change what the lid does and when it hibernates.
+`--disable hibernate-setup` undoes it.
+
+## Configuration
+
+Optional. Copy the template with `bash bruma --print-config | sudo tee
+/etc/bruma.conf` (root-owned, mode 644) and edit it; every line is commented
+out and shows the default. The ones you are most likely to change:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LID_SLEEP` | `hibernate` | What closing the lid does: `hibernate` (suspend, then hibernate), `suspend` (never hibernate) or `keep` (leave it as it is). |
+| `HIBERNATE_DELAY` | `1h` | Time suspended on battery before hibernating (`30min`, `2h30min`...). |
+| `CHARGE_LIMIT` | empty | Battery charge limit, 50 to 100. |
+| `FN_MODE` | `1` | `1` media keys first, `2` function keys first. |
+| `WAKE_ENABLE` / `WAKE_DISABLE` | `LID0` / `XHC1` | What can wake the machine: opening the lid yes, USB no. |
+| `UNDERVOLT_CPU`, `UNDERVOLT_GPU` | `-40`, `-20` | Offsets in mV, if you enable `undervolt`. |
+
+## What it does not do
+
+- It is not for other MacBook models or other hardware.
+- It does not uninstall the packages it installed when you revert (they may
+  be yours); it prints the command to remove them.
+- It does not touch your files or your desktop settings, except for adding the
+  Mac key bindings to your Hyprland, niri or Sway configuration.
+- It does not replace your boot loader: it only adds kernel parameters.
+- It does not guarantee anything: see the warning at the top.
 
 ## License
 
