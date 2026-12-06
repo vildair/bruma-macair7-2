@@ -3933,6 +3933,18 @@ sleep_report() {
         fi
         return "$rc"
     fi
+    local mm
+    mm="$(hib_resume_mismatch)"
+    if [ -n "$mm" ]; then
+        case "$mm" in
+            unconfirmed*) detail "hibernation: resume= and resume_offset= ${mm}" ;;
+            *) err "hibernation: resume= does not match the swapfile: $mm"
+               detail "fix: $SELF --enable hibernate-setup, then reboot"
+               rc=1 ;;
+        esac
+    else
+        ok "hibernation: resume= and resume_offset= match the swapfile"
+    fi
     st="$(sleep_state_get hibernate)"; n="$(sleep_exits 'PM: hibernation exit')"
     if [ -n "$st" ]; then
         res="$(awk '{ print $3 }' <<<"$st")"
@@ -6070,7 +6082,7 @@ hib_state_get() { if [ -r "$HIB_STATE" ]; then sed -n "s/^$1=//p" "$HIB_STATE" |
 hib_state_write() {
     [ "$DRY_RUN" -eq 1 ] && return 0
     local tmp; tmp="$(mktemp)"
-    printf '%s\n' "$@" >"$tmp"
+    printf '%s\n' "$@" "created=${HIB_CREATED:-1}" >"$tmp"
     run_sudo install -Dm644 "$tmp" "$HIB_STATE"
     rm -f "$tmp"
 }
@@ -6095,12 +6107,12 @@ hib_on_err() {
     comp_revert_hibernate_setup || warn "hibernate-setup: could not undo everything; run: bash bruma --disable hibernate-setup"
 }
 hib_ram_gib() { awk '/^MemTotal:/ { printf "%d\n", ($2 + 1048575) / 1048576 }' /proc/meminfo; }
+hib_default_path() {
+    if [ "$(findmnt -no FSTYPE / 2>/dev/null)" = btrfs ]; then echo /swap/swapfile; else echo /swapfile; fi
+}
 hib_swapfile_path() {
     local p; p="$(hib_state_get path)"
-    if [ -n "$p" ]; then echo "$p"
-    elif [ "$(findmnt -no FSTYPE / 2>/dev/null)" = btrfs ]; then echo /swap/swapfile
-    else echo /swapfile
-    fi
+    if [ -n "$p" ]; then echo "$p"; else hib_default_path; fi
 }
 # Physical offset (in pages) of the swapfile, for resume_offset=.
 hib_offset() {
@@ -6122,11 +6134,73 @@ hib_resume_params() {
 # used as is and no second swap is created.
 hib_foreign_swap() {
     local ours; ours="$(hib_state_get path)"
+    [ -n "$ours" ] || ours="$(hib_default_path)"
     awk -v o="$ours" 'NR > 1 && $1 !~ /zram/ && $1 != o { f = 1 } END { exit !f }' /proc/swaps 2>/dev/null && return 0
     awk -v o="$ours" '$0 !~ /^[[:space:]]*#/ && $3 == "swap" && $1 != o && $1 !~ /zram/ { f = 1 } END { exit !f }' /etc/fstab 2>/dev/null
 }
 hib_swap_active() { awk -v f="$1" 'NR > 1 && $1 == f { found = 1 } END { exit !found }' /proc/swaps 2>/dev/null; }
-hib_mkinitcpio_hooks() { sed -n 's/^[[:space:]]*HOOKS=(\(.*\)).*/\1/p' "$MKINITCPIO_CONF" 2>/dev/null | tail -1; }
+# The HOOKS that mkinitcpio really uses: /etc/mkinitcpio.conf, then every
+# *.conf in /usr/lib/mkinitcpio.conf.d and /etc/mkinitcpio.conf.d (same name in
+# /etc wins), in name order; the last HOOKS=( ... ) found wins.
+MKINITCPIO_CONF_D="$SYSROOT/etc/mkinitcpio.conf.d"
+MKINITCPIO_CONF_D_LIB="$SYSROOT/usr/lib/mkinitcpio.conf.d"
+HIB_MK_DROPIN="$MKINITCPIO_CONF_D/99-macbook-resume.conf"
+hib_hooks_in() {
+    [ -r "$1" ] || return 0
+    awk '
+        BEGIN { inh = 0 }
+        {
+            line = $0; sub(/#.*/, "", line)
+            if (!inh && line ~ /^[[:space:]]*HOOKS=\(/) { inh = 1; buf = ""; sub(/^[[:space:]]*HOOKS=\(/, "", line) }
+            if (inh) {
+                if (line ~ /\)/) { sub(/\).*/, "", line); buf = buf " " line; inh = 0; res = buf; found = 1 }
+                else buf = buf " " line
+            }
+        }
+        END { if (found) { gsub(/[[:space:]]+/, " ", res); sub(/^ /, "", res); sub(/ $/, "", res); print res } }' "$1"
+}
+hib_mk_files() {
+    local d f
+    [ -f "$MKINITCPIO_CONF" ] && echo "$MKINITCPIO_CONF"
+    for d in "$MKINITCPIO_CONF_D_LIB" "$MKINITCPIO_CONF_D"; do
+        for f in "$d"/*.conf; do [ -f "$f" ] && printf '%s %s\n' "${f##*/}" "$f"; done
+    done | sort -k1,1 -k2,2r | awk '!seen[$1]++ { print $2 }' | awk -F/ '{ print $NF " " $0 }' | sort -s -k1,1 | cut -d' ' -f2-
+}
+hib_mkinitcpio_hooks() {
+    local f h res=""
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        h="$(hib_hooks_in "$f")"
+        [ -z "$h" ] || res="$h"
+    done < <(hib_mk_files)
+    printf '%s\n' "$res"
+}
+# The HOOKS with "resume" in the right place: after encrypt/lvm2/... (the
+# device must be open) and right before filesystems; without filesystems,
+# after udev. Fails if there is neither.
+hib_hooks_with_resume() {
+    local h out="" done_=0 x
+    for x in $1; do
+        if [ "$done_" = 0 ] && [ "$x" = filesystems ]; then out="$out resume"; done_=1; fi
+        out="$out $x"
+        if [ "$done_" = 0 ] && [ "$x" = udev ] && ! grep -qw filesystems <<<"$1"; then out="$out resume"; done_=1; fi
+    done
+    [ "$done_" = 1 ] || return 1
+    h="${out# }"; printf '%s\n' "$h"
+}
+# Do resume= and resume_offset= on the command line match the swapfile?
+# Prints nothing if they do; otherwise what is wrong.
+hib_resume_mismatch() {
+    local f params p
+    f="$(awk 'NR > 1 && $2 == "file" { print $1; exit }' /proc/swaps 2>/dev/null)"
+    [ -n "$f" ] || return 0
+    if ! root_n true 2>/dev/null; then echo "unconfirmed: needs sudo to read the swapfile offset"; return 0; fi
+    params="$(hib_resume_params "$f")" || { echo "cannot read the UUID or offset of $f"; return 0; }
+    for p in $params; do
+        kparam_live "$p" || echo "the running kernel does not have $p (swapfile $f)"
+    done
+    return 0
+}
 # 0 if the initramfs already knows how to resume.
 hib_initramfs_ok() {
     case "$INITRAMFS" in
@@ -6174,7 +6248,7 @@ comp_pending_hibernate_setup() {
     return 1
 }
 comp_apply_hibernate_setup() {
-    local f dir fs gib subvol=0 fstab=0 hook="" params
+    local f dir fs gib subvol=0 fstab=0 hook="" params v
     HIB_IN_ERR=0
     set -E
     trap 'hib_on_err "$BASH_COMMAND" "$LINENO"' ERR
@@ -6184,6 +6258,23 @@ comp_apply_hibernate_setup() {
     warn "hibernate-setup creates a ${gib} GiB swapfile and changes the kernel command line and the initramfs"
     detail "files changed are backed up in $BACKUP_DIR; --disable hibernate-setup undoes it"
     require_sudo "set up hibernation (swapfile $f, resume=, initramfs)"
+
+    # 0. A run that stopped half way (older versions kept no state): take over
+    # what is there instead of failing.
+    if [ -z "$(hib_state_get path)" ] && [ -f "$f" ] && [ "$DRY_RUN" -eq 0 ]; then
+        if grep -qs "hibernate-setup creates" "$LOG_DIR"/run-*.log 2>/dev/null; then
+            [ "$fs" = btrfs ] && [ "$dir" != / ] && [ "$(stat -c %i "$dir" 2>/dev/null)" = 256 ] && subvol=1
+            grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab 2>/dev/null && fstab=1
+            warn "found $f from an earlier, interrupted run: taking it over and continuing"
+        else
+            HIB_CREATED=0
+            detail "using the existing swapfile $f (not created by the script: --disable will not delete it)"
+        fi
+        hib_state_write "path=$f" "subvol=$subvol" "fstab=$fstab" "hook="
+    fi
+    if grep -qsE 'cryptdevice=|rd\.luks|luks\.' /proc/cmdline "$SYSROOT/etc/crypttab" 2>/dev/null; then
+        detail "encrypted disk: resume= uses the UUID of the opened filesystem and the resume hook goes after the unlock hook"
+    fi
 
     # 1. Swapfile.
     if [ ! -f "$f" ]; then
@@ -6212,7 +6303,7 @@ comp_apply_hibernate_setup() {
         mark_changed
     else
         detail "swapfile already there: $f"
-        subvol="$(hib_state_get subvol)"; subvol="${subvol:-0}"
+        v="$(hib_state_get subvol)"; subvol="${v:-$subvol}"
     fi
 
     # 2. fstab + swapon.
@@ -6223,7 +6314,7 @@ comp_apply_hibernate_setup() {
         hib_state_write "path=$f" "subvol=$subvol" "fstab=1" "hook="
         mark_changed
     else
-        fstab="$(hib_state_get fstab)"; fstab="${fstab:-0}"
+        v="$(hib_state_get fstab)"; fstab="${v:-$fstab}"
     fi
     hib_swap_active "$f" || hib_run swapon "$f"
 
@@ -6231,21 +6322,41 @@ comp_apply_hibernate_setup() {
     case "$INITRAMFS" in
         mkinitcpio)
             if ! hib_initramfs_ok; then
-                local tmp
-                tmp="$(mktemp)"
-                sed -E '/^[[:space:]]*HOOKS=\(/ s/(\(|[[:space:]])udev([[:space:]]|\))/\1udev resume\2/' "$MKINITCPIO_CONF" >"$tmp"
-                if cmp -s "$tmp" "$MKINITCPIO_CONF"; then
-                    rm -f "$tmp"
-                    err "could not add the resume hook to $MKINITCPIO_CONF (no udev hook in HOOKS): add it by hand"
+                local tmp newh cur
+                cur="$(hib_mkinitcpio_hooks)"
+                newh="$(hib_hooks_with_resume "$cur")" || {
+                    err "could not place the resume hook: HOOKS ($cur) has neither filesystems nor udev; add it by hand"
                     trap - ERR
                     comp_revert_hibernate_setup || true
                     return 1
+                }
+                if [ -d "$MKINITCPIO_CONF_D" ]; then
+                    detail "HOOKS in use: $cur"
+                    detail "new HOOKS:    $newh"
+                    install_content 644 "$HIB_MK_DROPIN" "# Generated by bruma (hibernate-setup): the HOOKS in use plus resume.
+# Remove this file (or run: bash bruma --disable hibernate-setup) to undo it.
+HOOKS=($newh)"
+                    hook=mkinitcpio-dropin
+                else
+                    tmp="$(mktemp)"
+                    if grep -qw filesystems <<<"$cur"; then
+                        sed -E '/^[[:space:]]*HOOKS=\(/ s/(\(|[[:space:]])filesystems([[:space:]]|\))/\1resume filesystems\2/' "$MKINITCPIO_CONF" >"$tmp"
+                    else
+                        sed -E '/^[[:space:]]*HOOKS=\(/ s/(\(|[[:space:]])udev([[:space:]]|\))/\1udev resume\2/' "$MKINITCPIO_CONF" >"$tmp"
+                    fi
+                    if cmp -s "$tmp" "$MKINITCPIO_CONF"; then
+                        rm -f "$tmp"
+                        err "could not add the resume hook to $MKINITCPIO_CONF (HOOKS on several lines?): add it by hand"
+                        trap - ERR
+                        comp_revert_hibernate_setup || true
+                        return 1
+                    fi
+                    show_diff "$MKINITCPIO_CONF" "$tmp"
+                    backup_file "$MKINITCPIO_CONF"
+                    run_sudo install -m644 "$tmp" "$MKINITCPIO_CONF"
+                    rm -f "$tmp"
+                    hook=mkinitcpio
                 fi
-                show_diff "$MKINITCPIO_CONF" "$tmp"
-                backup_file "$MKINITCPIO_CONF"
-                run_sudo install -m644 "$tmp" "$MKINITCPIO_CONF"
-                rm -f "$tmp"
-                hook=mkinitcpio
                 hib_state_write "path=$f" "subvol=$subvol" "fstab=$fstab" "hook=$hook"
                 mark_changed; mark_boot_changed
             else
@@ -6286,13 +6397,14 @@ comp_apply_hibernate_setup() {
     fi
 }
 comp_revert_hibernate_setup() {
-    local f subvol fstab hook params
+    local f subvol fstab hook params created
     f="$(hib_state_get path)"
     if [ -z "$f" ]; then
         detail "hibernate-setup: nothing was set up by the script"
         return 0
     fi
     subvol="$(hib_state_get subvol)"; fstab="$(hib_state_get fstab)"; hook="$(hib_state_get hook)"
+    created="$(hib_state_get created)"
     require_sudo "undo hibernate-setup (swapfile $f, resume=, initramfs)"
     if [ -f "$f" ]; then
         params="$(hib_resume_params "$f" || true)"
@@ -6311,8 +6423,12 @@ comp_revert_hibernate_setup() {
         run_sudo install -m644 "$tmp" /etc/fstab
         rm -f "$tmp"
     fi
-    [ -f "$f" ] && run_sudo rm -f "$f"
-    [ "$subvol" = 1 ] && [ -d "${f%/*}" ] && run_sudo btrfs subvolume delete "${f%/*}"
+    if [ "$created" != 0 ]; then
+        [ -f "$f" ] && run_sudo rm -f "$f"
+        [ "$subvol" = 1 ] && [ -d "${f%/*}" ] && run_sudo btrfs subvolume delete "${f%/*}"
+    else
+        detail "the swapfile $f was not created by the script: left in place"
+    fi
     case "$hook" in
         mkinitcpio)
             local tmp
@@ -6325,6 +6441,7 @@ comp_revert_hibernate_setup() {
                 mark_boot_changed
             fi
             rm -f "$tmp" ;;
+        mkinitcpio-dropin) remove_installed "$HIB_MK_DROPIN"; mark_boot_changed ;;
         dracut) remove_installed "$HIB_DRACUT_CONF"; mark_boot_changed ;;
     esac
     [ "$DRY_RUN" -eq 1 ] || run_sudo rm -f "$HIB_STATE"
