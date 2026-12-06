@@ -1,9 +1,0 @@
-# MacBook services that Bruma enables by default. The install step enables
-# them with "systemctl preset"; disabling them by hand with systemctl is kept.
-enable macbook-no-lid-wake.service
-enable intel_pstate-profile-hook.service
-enable mbpfan.service
-enable macbook-camera-l1.service
-enable macbook-ac-switch.service
-enable macbook-thunderbolt-off.service
-enable macbook-trackpad-idle.service

@@ -1,4 +1,4 @@
-# Everything that runs or gets packaged on Linux must use LF, even when Git
+# Everything that runs on Linux must use LF, even when Git
 # on Windows has core.autocrlf=true.
 * text=auto eol=lf
 *.png binary

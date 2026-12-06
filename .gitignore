@@ -1,9 +1,3 @@
-# makepkg work directories and output
-packages/*/src/
-packages/*/pkg/
-*.pkg.tar.*
-*.db.tar.*
-*.files.tar.*
 *.log
 
 # Backups and temporary files

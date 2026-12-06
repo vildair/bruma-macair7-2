@@ -17,7 +17,7 @@
 # Idempotent: checks before touching anything and only applies what is missing.
 #
 # 11.5: English by default (help, messages and generated files). New
-# default LID_SLEEP=hibernate, as in the bruma-macbook package: closing the
+# default LID_SLEEP=hibernate: closing the
 # lid suspends and, after HIBERNATE_DELAY (1h) on battery, hibernates (wl and facetimehd are
 # unloaded first). Without a disk swap it falls back to plain suspend. New
 # optional hibernate-setup component: creates the swapfile (btrfs subvolume
@@ -27,10 +27,12 @@
 # --verify now measures 10 s and reports the deepest package (PC2..PC10) and
 # core (C1..C7) C-state reached. lts is no longer enabled by default. Removed the shell-pause
 # component (it only applied to one particular desktop shell); its
-# leftovers are cleaned up.
+# leftovers are cleaned up. --verify reports whether suspend and hibernation
+# were tested ("pending" otherwise) and --verify --test-sleep really tests
+# them, after asking, saving OK/FAIL with the date.
 #
 # 11.4: removed the psr (the panel does not support it), ufw (personal
-# preference, up to each user) and swapfile-off (Bruma hibernates)
+# preference, up to each user) and swapfile-off (the lid hibernates by itself)
 # components. Enabled by default: ac-switch, pcie-camera-l1,
 # thunderbolt-off, ltr-off and trackpad-idle.
 # --verify warns if /etc/modprobe.d/i915-psr.conf is left from an older version.
@@ -48,6 +50,8 @@
 # sudo -n on every root read: no more "a password is required" in the
 # journal and everything gets checked. Without a terminal (or with
 # MBA_ASK_SUDO=0) it behaves like 11.1 and root-only reads stay "unconfirmed".
+# 11.5: the same ask-once (and keep-alive) also happens before the final check
+# of a normal run; no password is asked in --dry-run.
 # The desktop phase on niri also looks for the Mac binds in the files
 # included from ~/.config/niri (not only config.kdl) before creating
 # macbook-keys.kdl, so existing binds are not duplicated.
@@ -98,8 +102,8 @@
 # 50-macbook-hibernate hook unloads wl and facetimehd before hibernating so
 # resume does not hang. It needs a disk swap at least as large as RAM and the
 # resume= / resume_offset= kernel parameters. LID_SLEEP=suspend only suspends
-# and disables hibernation. The bruma-macbook package uses LID_SLEEP=keep and
-# ships the same setup as its own files.
+# and disables hibernation. LID_SLEEP=keep leaves the logind and sleep
+# configuration alone.
 #
 # COMPONENTS (check / apply / revert; see --status):
 #   zram         compressed swap in RAM if there is none       [def: on]
@@ -409,6 +413,7 @@ AUTO=0
 STATUS_ONLY=0
 JSON=0
 VERIFY_BOOT=0
+TEST_SLEEP=0
 PRINT_CONFIG=0
 ENABLE_OPT=""
 DISABLE_OPT=""
@@ -433,7 +438,10 @@ Flags:
   --diff             Shows the exact diff of every file (useful with --dry-run).
   --status, --list   Detected hardware and the state of every component.
   --json             With --status, JSON output.
-  --verify           After rebooting: checks that what was configured is active.
+  --verify           After rebooting: checks that what was configured is active
+                     (including C-states and whether suspend/hibernation were tested).
+  --test-sleep       With --verify: really suspends (~20 s, wakes by itself) and, if
+                     it is set up, hibernates, after asking; saves OK/FAIL with the date.
   --only A[,B]       Only those phases/components (names or v6 numbers).
   --skip A[,B]       Skips those phases/components.
   --enable A[,B]     Enables components and remembers it (can be repeated).
@@ -482,6 +490,7 @@ parse_args() {
             --status|--list) STATUS_ONLY=1 ;;
             --json)          JSON=1 ;;
             --verify)        VERIFY_BOOT=1 ;;
+            --test-sleep)    VERIFY_BOOT=1; TEST_SLEEP=1 ;;
             --enable)        ENABLE_OPT="${ENABLE_OPT:+$ENABLE_OPT,}$2"; shift ;;
             --disable)       DISABLE_OPT="${DISABLE_OPT:+$DISABLE_OPT,}$2"; shift ;;
             --optional)      FORCE_MENU=1 ;;
@@ -596,22 +605,57 @@ root_validate() {
 
 is_interactive() { [ "$AUTO" -eq 0 ] && [ -t 0 ]; }
 
-# --status / --verify (11.2): ask for the credential only once at start.
-# sudo -v asks nothing if it is cached and, unlike sudo -n, does not
-# leave "a password is required" in the journal. Only with a terminal.
+# Asks for the credential ONCE (sudo -v: it asks nothing if it is cached and,
+# unlike sudo -n, leaves no "a password is required" in the journal) and keeps
+# it alive until the script ends, so a long run or the 10 s C-state
+# measurement never loses it. Used by --status / --verify and before the final
+# check of a normal run, so that what only root can read is checked instead of
+# left "unconfirmed". Not in --dry-run, not as root, and never twice.
+ROOT_ASKED=0
+SUDO_KEEPALIVE_PID=""
+sudo_keepalive() {
+    [ -z "$SUDO_KEEPALIVE_PID" ] || return 0
+    case "$ROOT_KIND" in sudo) ;; *) return 0 ;; esac
+    (
+        while kill -0 "$$" 2>/dev/null; do
+            sudo -n -v 2>/dev/null || exit 0
+            sleep 45
+        done
+    ) &
+    SUDO_KEEPALIVE_PID=$!
+    disown "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+}
 ask_root_once() {
-    [ -z "$SYSROOT" ] && [ "$(id -u)" -ne 0 ] && [ -t 0 ] || return 0
+    [ "$ROOT_ASKED" -eq 0 ] || return 0
+    [ -z "$SYSROOT" ] && [ "$(id -u)" -ne 0 ] || return 0
     [ "${MBA_ASK_SUDO:-1}" = 1 ] || return 0
-    case "$ROOT_KIND" in sudo|doas) ;; *) return 0 ;; esac
-    command -v "${SUDO_CMD[0]}" >/dev/null 2>&1 || return 0
-    # The prompt only shows if sudo really asks for the password (-p).
+    case "$ROOT_KIND" in
+        sudo|doas) ;;
+        run0) warn "run0 cannot keep a credential: what only root can read will stay \"unconfirmed\" (use sudo or doas)"
+              return 0 ;;
+        *) return 0 ;;
+    esac
+    command -v "${SUDO_CMD[0]}" >/dev/null 2>&1 || { warn "${SUDO_CMD[0]} not found: what only root can read will stay \"unconfirmed\""; return 0; }
+    ROOT_ASKED=1
+    if root_n true 2>/dev/null; then sudo_keepalive; return 0; fi
     local ok=0
-    if [ "$ROOT_KIND" = sudo ]; then
-        "${SUDO_CMD[@]}" -v -p "[sudo] password for %p to read what only root can read (MBA_ASK_SUDO=0 skips this): " </dev/tty >&2 || ok=1
+    if [ -t 0 ]; then
+        # The prompt only shows if sudo really asks for the password (-p).
+        if [ "$ROOT_KIND" = sudo ]; then
+            "${SUDO_CMD[@]}" -v -p "[sudo] password for %p to check what only root can read (MBA_ASK_SUDO=0 skips this): " </dev/tty >&2 || ok=1
+        else
+            root_validate </dev/tty >&2 || ok=1
+        fi
+    elif [ -n "${SUDO_ASKPASS:-}" ]; then
+        root_validate >&2 || ok=1
     else
-        root_validate </dev/tty >&2 || ok=1
+        ok=1
     fi
-    [ "$ok" -eq 0 ] || printf '%s\n' "No password: what only root can read will stay \"unconfirmed\"." >&2
+    if [ "$ok" -eq 0 ]; then
+        sudo_keepalive
+    else
+        printf '%s\n' "No password (or no terminal): what only root can read will stay \"unconfirmed\"; run sudo -v first and repeat." >&2
+    fi
     return 0
 }
 
@@ -658,7 +702,7 @@ RUN_DIR=""
 # and the temporary directory of the run.
 init_runtime() {
     RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macbook-air.XXXXXX")"
-    trap 'rm -rf "$RUN_DIR"' EXIT
+    trap 'rm -rf "$RUN_DIR"; [ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null' EXIT
     if mkdir -p "$LOG_DIR" 2>/dev/null && [ -w "$LOG_DIR" ]; then
         LOG_FILE="$LOG_DIR/run-$(date +%Y%m%d-%H%M%S).log"
         : >"$LOG_FILE"
@@ -3517,7 +3561,7 @@ verify_boot() {
     root_n true 2>/dev/null && have_sudo=1
     log "verification of the current boot"
     if [ "$have_sudo" -eq 0 ] && [ -z "$SYSROOT" ]; then
-        detail "no cached sudo: what only root can read stays \"unconfirmed\""
+        detail "no sudo: what only root can read stays \"unconfirmed\""
         detail "to check everything: sudo -v && $0 --verify"
         echo | _out
     fi
@@ -3620,6 +3664,10 @@ verify_boot() {
             fi
         fi
         resume_report
+        [ "$TEST_SLEEP" -eq 1 ] && sleep_test_run
+        local src=0
+        sleep_report || src=$?
+        [ "$src" -eq 1 ] && stopped+=(sleep)
     fi
     health_report
     if comp_wanted pcie-camera-l1 && [ -z "$SYSROOT" ]; then
@@ -3721,6 +3769,170 @@ verify_boot() {
 # monotonic clock does not advance during suspend, so the difference between
 # the start of resume and "PM: suspend exit" is how long the kernel took to
 # come back (not counting unlocking the session).
+# --- suspend / hibernation evidence --------------------------------------------
+# Last explicit test (--verify --test-sleep), one line per kind:
+#   <kind> <epoch> <OK|FAIL> <kernel> <detail>
+SLEEP_TEST_STATE="$STATE_DIR/sleep-tests"
+sleep_state_get() { [ -r "$SLEEP_TEST_STATE" ] && awk -v k="$1" '$1 == k { l = $0 } END { if (l) print l }' "$SLEEP_TEST_STATE"; }
+sleep_state_put() {
+    local kind="$1" res="$2" detail="$3" tmp
+    tmp="$(mktemp)"
+    [ -r "$SLEEP_TEST_STATE" ] && grep -v "^$kind " "$SLEEP_TEST_STATE" >"$tmp"
+    printf '%s %s %s %s %s\n' "$kind" "$(date +%s)" "$res" "$(uname -r)" "$detail" >>"$tmp"
+    root_n install -Dm644 "$tmp" "$SLEEP_TEST_STATE" 2>/dev/null \
+        || detail "could not save the result in ${SLEEP_TEST_STATE#"$SYSROOT"} (needs sudo)"
+    rm -f "$tmp"
+}
+sleep_date() { date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
+# Times the kernel log shows a completed suspend / hibernation in this boot (optionally since an epoch).
+sleep_exits() {
+    local pat="$1" since="${2:-}"
+    if [ -n "$since" ]; then
+        journalctl -k -b --since "@$since" -o cat --no-pager -q 2>/dev/null
+    else
+        journalctl -k -b -o cat --no-pager -q 2>/dev/null
+    fi | grep -c "$pat" || true
+}
+SLEEP_ERR_RE='failed to (suspend|resume)|PM: .*failed|Freezing .*failed|Failed to (suspend|hibernate)|hibernation failed'
+# Is hibernation really set up? disk swap + resume= in the boot command line.
+hibernate_ready() {
+    [ "$(disk_swap_kib)" -gt 0 ] && tr ' ' '\n' <"$SYSROOT/proc/cmdline" 2>/dev/null | grep -q '^resume='
+}
+wifi_present() { ls /sys/class/net/*/wireless >/dev/null 2>&1; }
+# Checks after a test: errors in the kernel log, WiFi and trackpad.
+# Prints the problems (nothing if everything is fine).
+sleep_checks() {
+    local kind="$1" t0="$2" pat n
+    case "$kind" in suspend) pat='PM: suspend exit' ;; *) pat='PM: hibernation exit' ;; esac
+    n="$(sleep_exits "$pat" "$t0")"
+    [ "${n:-0}" -ge 1 ] || echo "the kernel log does not show the $kind completing"
+    journalctl -k -b --since "@$t0" -o cat --no-pager -q 2>/dev/null | grep -iE "$SLEEP_ERR_RE" | head -3
+    if ! wifi_present; then
+        echo "no WiFi interface after resuming"
+    fi
+    if comp_wanted trackpad-idle && ! trackpad_bound; then
+        echo "the trackpad (bcm5974) is not bound after resuming"
+    fi
+}
+# One test. $1 = suspend|hibernate. 0 = OK · 1 = FAIL.
+sleep_test_one() {
+    local kind="$1" t0 t1 rc=0 out problems wake
+    if [ "$kind" = suspend ]; then wake=20; else wake=90; fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        detail "dry-run: would arm an RTC alarm (${wake} s), run systemctl $kind and check the kernel log, WiFi and trackpad"
+        return 0
+    fi
+    t0="$(date +%s)"
+    log "$kind test: the machine goes to sleep now"
+    root_n rtcwake -m no -s "$wake" >/dev/null 2>&1 \
+        || detail "no RTC alarm available: wake it by hand (lid or power button)"
+    out="$(root_n systemctl "$kind" 2>&1)" || rc=$?
+    t1="$(date +%s)"
+    sleep 4
+    problems="$(sleep_checks "$kind" "$t0")"
+    if [ "$rc" -ne 0 ]; then
+        problems="systemctl $kind failed: ${out:-code $rc}"$'\n'"$problems"
+    elif [ $((t1 - t0)) -lt 3 ]; then
+        problems="it came back after $((t1 - t0)) s: it did not really sleep"$'\n'"$problems"
+    fi
+    problems="$(grep -v '^$' <<<"$problems" || true)"
+    if [ -z "$problems" ]; then
+        ok "$kind: OK (asleep $((t1 - t0)) s, no errors in the kernel log, WiFi and trackpad back)"
+        sleep_state_put "$kind" OK "slept-$((t1 - t0))s"
+        return 0
+    fi
+    err "$kind: FAILED"
+    while IFS= read -r l; do detail "- $l"; done <<<"$problems"
+    sleep_state_put "$kind" FAIL "$(head -1 <<<"$problems" | tr ' ' '_' | cut -c1-60)"
+    return 1
+}
+# --verify --test-sleep. Always asks first, unless --yes.
+sleep_test_run() {
+    local have_sudo=0 ans=""
+    root_n true 2>/dev/null && have_sudo=1
+    if [ "$have_sudo" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+        warn "--test-sleep needs sudo: run sudo -v first"
+        return 0
+    fi
+    command -v rtcwake >/dev/null 2>&1 || detail "rtcwake not found: you will have to wake the machine by hand"
+    if [ "$DRY_RUN" -eq 0 ] && [ "$AUTO" -eq 0 ]; then
+        [ -t 0 ] || { warn "--test-sleep asks for confirmation and there is no terminal (--yes skips it)"; return 0; }
+        printf 'Suspend the machine now for about 20 s? Save your work first. [y/N] '
+        read -r ans || true
+        case "$ans" in y|Y) ;; *) detail "suspend test skipped"; ans=n ;; esac
+    else
+        ans=y
+    fi
+    [ "$ans" = y ] && { sleep_test_one suspend || true; }
+    if [ "$LID_SLEEP" = suspend ]; then
+        detail "hibernation: disabled by LID_SLEEP=suspend; not tested"
+        return 0
+    fi
+    if ! hibernate_ready; then
+        detail "hibernation: not set up (no disk swap or no resume=): not tested (--enable hibernate-setup)"
+        return 0
+    fi
+    ans=y
+    if [ "$DRY_RUN" -eq 0 ] && [ "$AUTO" -eq 0 ]; then
+        warn "the hibernation test writes the memory to disk and powers the machine off"
+        detail "it should start again by itself after ~90 s; if not, press the power button"
+        printf 'Hibernate the machine now? Save your work first. [y/N] '
+        read -r ans || true
+        case "$ans" in y|Y) ans=y ;; *) detail "hibernation test skipped"; ans=n ;; esac
+    fi
+    [ "$ans" = y ] && { sleep_test_one hibernate || true; }
+    return 0
+}
+# What --verify shows about suspend and hibernation. 1 = a test failed.
+sleep_report() {
+    local st res n rc=0
+    # suspend
+    st="$(sleep_state_get suspend)"; n="$(sleep_exits 'PM: suspend exit')"
+    if [ -n "$st" ]; then
+        res="$(awk '{ print $3 }' <<<"$st")"
+        if [ "$res" = OK ]; then
+            ok "suspend: last test OK on $(sleep_date "$(awk '{ print $2 }' <<<"$st")")"
+        else
+            err "suspend: the last test FAILED on $(sleep_date "$(awk '{ print $2 }' <<<"$st")") ($(awk '{ print $5 }' <<<"$st" | tr '_' ' '))"
+            detail "repeat it after fixing: $0 --verify --test-sleep"
+            rc=1
+        fi
+    elif [ "${n:-0}" -ge 1 ]; then
+        ok "suspend: it worked $n time(s) in this boot (no explicit test yet)"
+    else
+        detail "suspend: PENDING, not tested yet: $0 --verify --test-sleep (suspends for ~20 s)"
+    fi
+    # hibernation
+    if [ "$LID_SLEEP" = suspend ]; then
+        detail "hibernation: disabled on purpose (LID_SLEEP=suspend)"
+        return "$rc"
+    fi
+    if ! hibernate_ready; then
+        if [ "$LID_SLEEP" = hibernate ]; then
+            detail "hibernation: not set up (no disk swap or no resume=); the lid only suspends: --enable hibernate-setup"
+        else
+            detail "hibernation: not set up (no disk swap or no resume=)"
+        fi
+        return "$rc"
+    fi
+    st="$(sleep_state_get hibernate)"; n="$(sleep_exits 'PM: hibernation exit')"
+    if [ -n "$st" ]; then
+        res="$(awk '{ print $3 }' <<<"$st")"
+        if [ "$res" = OK ]; then
+            ok "hibernation: last test OK on $(sleep_date "$(awk '{ print $2 }' <<<"$st")")"
+        else
+            err "hibernation: the last test FAILED on $(sleep_date "$(awk '{ print $2 }' <<<"$st")") ($(awk '{ print $5 }' <<<"$st" | tr '_' ' '))"
+            detail "repeat it after fixing: $0 --verify --test-sleep"
+            rc=1
+        fi
+    elif [ "${n:-0}" -ge 1 ]; then
+        ok "hibernation: it worked $n time(s) in this boot (no explicit test yet)"
+    else
+        detail "hibernation: PENDING, not tested yet: $0 --verify --test-sleep (asks first; powers off and starts again)"
+    fi
+    return "$rc"
+}
+
 resume_report() {
     local out
     out="$(journalctl -k -b -o short-monotonic --no-pager -q 2>/dev/null | awk '
@@ -6510,6 +6722,8 @@ main() {
 
     local verify_rc=0
     if should_run verify; then
+        # The final check reads things only root can read: ask once if needed.
+        [ "$DRY_RUN" -eq 1 ] || ask_root_once
         phase_verify || verify_rc=$?
         if [ "$DRY_RUN" -eq 1 ]; then
             detail "(dry-run: the component table does not change; skipped)"

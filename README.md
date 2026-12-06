@@ -1,8 +1,9 @@
 # bruma-macair7-2
 
 Tweaks that make a **13" MacBook Air from 2015 (MacBookAir7,2)** run well on
-an **Arch-based** system, packaged for pacman. Built on the
-`macbook-air-arch-setup` script, which is included.
+an **Arch-based** system. It is a single script, `macbook-air-arch-setup`,
+that installs what is missing from the repositories and the AUR and applies
+the tweaks.
 
 > [!WARNING]
 > **Early version.** This project is only meant for the MacBookAir7,2 and has
@@ -27,28 +28,21 @@ an **Arch-based** system, packaged for pacman. Built on the
 ## Requirements
 
 - A MacBookAir7,2 (13" MacBook Air, early 2015).
-- An Arch-based system with `pacman` and `systemd` (logind, sleep, presets).
-- Headers for every installed kernel: `broadcom-wl-dkms` and
-  `facetimehd-dkms` are built with DKMS.
-- The repo packages listed in `depends` of the PKGBUILD, plus `base-devel`
-  and `git` to build the AUR packages in `packages/aur.tsv` (`mbpfan`,
-  `facetimehd-dkms`, `facetimehd-firmware`).
+- An Arch-based system with `pacman` and `systemd`, `sudo` (or `doas`), and
+  a network connection.
 - A boot loader where you can add kernel parameters (the script handles
   limine, GRUB, systemd-boot and rEFInd).
-- zram already set up: the sysctl profile (`vm.swappiness=180`) assumes it.
 - For hibernation: a disk swap at least as large as RAM, with `resume=` on
   the kernel command line. If you do not have one, `--enable hibernate-setup`
   creates it (see below); without it the lid only suspends.
 
+Everything else is installed by the script itself, from the official
+repositories and, for `mbpfan`, `facetimehd-dkms` and `facetimehd-firmware`,
+from the AUR (it installs `base-devel` and `git` for that, plus the headers of
+every installed kernel for DKMS). Nothing is hosted in this repository except
+the script.
+
 Optional: the monthly scrub timer only applies to btrfs.
-
-## Layout
-
-| Path | Contents |
-|---|---|
-| `packages/bruma-macbook/` | PKGBUILD and `files/`, the files it installs |
-| `packages/aur.tsv` | AUR packages it needs (mbpfan, facetimehd), pinned to a commit |
-| `tools/macbook-files.sh` | Generates `files/` from `macbook-air-arch-setup` |
 
 ## Quick install
 
@@ -56,14 +50,20 @@ On the MacBook, as your normal user (not root: the script asks for the
 password when it needs it):
 
 ```sh
-curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/packages/bruma-macbook/files/usr/local/bin/macbook-air-arch-setup && bash macbook-air-arch-setup
+curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/macbook-air-arch-setup && bash macbook-air-arch-setup
 ```
 
 It downloads `macbook-air-arch-setup` to the current folder and runs it: it
 detects the hardware, shows a menu with the components and only applies what
-is missing. Run it again later with `--status`, or with `--verify` after rebooting: it
-measures for 10 s how deep the CPU sleeps (package PC2..PC10 and cores
+is missing. Run it again later with `--status`, or with `--verify` after
+rebooting: it measures for 10 s how deep the CPU sleeps (package PC2..PC10 and cores
 C1..C7) and reports the deepest state reached. It installs `turbostat` for that.
+`--verify` also tells you whether suspend and hibernation have been tested
+("pending" if not) and `--verify --test-sleep` really tests them: after asking,
+it suspends for ~20 s (and hibernates, if set up), checks the kernel log, WiFi
+and trackpad, and remembers the result with its date.
+When something needs root, the script asks for your password once and keeps it
+for the whole run; without it those checks are reported as unconfirmed.
 
 ### Hibernation
 
@@ -87,24 +87,15 @@ every file it changes, `--dry-run` shows the steps first and
 To read it before running it:
 
 ```sh
-curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/packages/bruma-macbook/files/usr/local/bin/macbook-air-arch-setup
+curl -fsSLo macbook-air-arch-setup https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/macbook-air-arch-setup
 less macbook-air-arch-setup
 bash macbook-air-arch-setup --dry-run   # shows what it would do
 bash macbook-air-arch-setup
 ```
 
-## Pacman package (optional, planned)
-
-The quick install above already does everything: it builds the AUR packages,
-adds the kernel parameters, installs the files and enables the services (and,
-with `hibernate-setup`, the hibernation swapfile).
-
-`packages/bruma-macbook` holds the same files as a pacman package, for a future
-release that installs them through pacman instead of the script.
-
 ## License
 
 GPL-3.0-only (see [`LICENSE`](LICENSE)). The FaceTime HD camera firmware
-(`facetimehd-firmware`) is extracted from an Apple driver when the package is
-built on the machine: it is not in this repository and may not be
+(`facetimehd-firmware`) is extracted from an Apple driver when the AUR package
+is built on the machine: it is not in this repository and may not be
 redistributed.
