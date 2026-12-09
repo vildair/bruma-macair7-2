@@ -68,13 +68,14 @@ Run these from the folder where you downloaded it (`bash bruma ...`):
 | `--enable A,B` / `--disable A,B` | Turns components on or off. Your choice is remembered; disabling undoes that component. |
 | `--auto` | No menu and no questions: applies the saved selection or the defaults. |
 | `--debug` | Adds a full trace of every command to the log (same as `BRUMA_DEBUG=1`). Combine it with any other option. |
-| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. |
+| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. It tells "reboot pending" (the boot entry already has it) apart from a real failure (the boot entry does not have it, or another entry was booted). |
 | `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. |
 | `--revert` | Removes everything the script installed (it keeps the WiFi configuration unless you add `--revert-wifi`, because without it you have no WiFi after rebooting). |
 
-Whatever needs root, the script asks for your password once and keeps it for
-the whole run; without it those checks are shown as unconfirmed. Before
-changing anything it takes a snapper or Timeshift snapshot if there is one,
+Whatever needs root, the script asks for your password once, at the start, and
+keeps it for the whole run (no need to run `sudo -v` first). With
+`MBA_ASK_SUDO=0` it never asks and what only root can read is shown as
+unconfirmed. Before changing anything it takes a snapper or Timeshift snapshot if there is one,
 and it backs up every file it modifies (`/var/backups/bruma`).
 
 ## If something fails
@@ -86,16 +87,24 @@ stack. When a run ends with errors the script prints the path of the log. To
 report a failure, attach that file (run again with `--debug` for a full
 trace). It contains no host name or user name.
 
+When `--verify` finds something that does not add up, it also writes to the
+log what is needed to diagnose it: the boot configuration
+(`/etc/default/limine`, the `limine-entry-tool` drop-ins, the generated
+`limine.conf` entry, `/etc/kernel/cmdline` or `/etc/default/grub`, depending on
+your boot loader), the kernel command line in use, the effective initramfs
+hooks and what the script decided. User name, host name, MAC addresses and
+e-mails are masked.
+
 ## Components
 
 `bash bruma --status` shows them all. Default is on unless stated:
 
 | Component | What it does |
 |---|---|
-| `zram`, `sysctl` | Compressed swap in RAM if there is none; vm settings for it. |
+| `zram`, `sysctl` | Compressed swap in RAM if there is none; vm settings for it. On CachyOS it also installs a udev rule so the swappiness is not overridden by `cachyos-settings` at boot. |
 | `i915`, `fstab` | GPU power saving (FBC + IPS); `lazytime` on the root filesystem. |
 | `pstate`, `pstate-hook` | `intel_pstate=active`; turbo and frequency limits per power profile. |
-| `ac-switch` | Power profile changes by itself when you plug or unplug the charger. |
+| `ac-switch` | Power profile changes by itself when you plug or unplug the charger. Not used (nor `pstate-hook`) if `tlp`, `auto-cpufreq` or `tuned` already manage power. |
 | `pcie-aspm` | Forces ASPM at boot: needed for the deep sleep states. |
 | `pcie-camera-l1` | Camera link power saving, restored after every suspend. Excludes `camera-off`. |
 | `ltr-off` | Removes LTR from WiFi and camera so the package reaches PC7. |
@@ -165,6 +174,12 @@ out and shows the default. The ones you are most likely to change:
 - It does not touch your files or your desktop settings, except for adding the
   Mac key bindings to your Hyprland, niri or Sway configuration.
 - It does not replace your boot loader: it only adds kernel parameters.
+  With `limine-entry-tool` it adds them in drop-ins of
+  `/etc/limine-entry-tool.d/`. If `/etc/default/limine` fixes
+  `KERNEL_CMDLINE[default]` with a plain `=` (which cancels the drop-ins), it
+  adds them in a marked block with `+=` at the end of that file, keeps a copy
+  as `/etc/default/limine.bruma-bak` and removes the block when you disable
+  the component.
 - It does not guarantee anything: see the warning at the top.
 
 ## License
