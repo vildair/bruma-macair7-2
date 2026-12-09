@@ -4941,7 +4941,10 @@ boot_cmdline_files() {
         limine-conf)    limine_conf_files ;;
         grub)           printf '%s\n' "$SYSROOT/etc/default/grub" ;;
         sdboot-manage)  printf '%s\n' "$SYSROOT/etc/sdboot-manage.conf" ;;
-        kernel-install) printf '%s\n' "$SYSROOT/etc/kernel/cmdline" ;;
+        kernel-install) printf '%s\n' "$SYSROOT/etc/kernel/cmdline"
+                        # kernel-install's fallback entry reads /etc/kernel/cmdline_fb when it exists
+                        # (kernel-install-for-dracut, EndeavourOS): it needs the same parameters.
+                        [ -f "$SYSROOT/etc/kernel/cmdline_fb" ] && printf '%s\n' "$SYSROOT/etc/kernel/cmdline_fb" ;;
         systemd-boot)   sd_entry_files ;;
         refind)         [ -f "$REFIND_CONF" ] && printf '%s\n' "$REFIND_CONF" ;;
     esac
@@ -5045,6 +5048,11 @@ cmdline_edit_all() {
             rm -f "$tmp" "$cur"; continue
         fi
         cmdline_awk "$op" "$param" "$BOOTLOADER" <"$cur" >"$tmp"
+        # awk always ends the line with a newline; /etc/kernel/cmdline written without one
+        # (the CachyOS installer does) keeps it that way, so --revert leaves it byte for byte.
+        if [ "$BOOTLOADER" = kernel-install ] && [ -s "$cur" ] && [ -n "$(tail -c1 "$cur")" ] && [ -s "$tmp" ]; then
+            truncate -s -1 "$tmp"
+        fi
         if ! cmp -s "$tmp" "$cur"; then
             [ -r "$f" ] && show_diff "$f" "$tmp"
             backup_file "$f"
