@@ -57,6 +57,27 @@ It downloads `bruma` to the current folder and runs it: it detects the
 hardware, shows a menu with the components and only applies what is missing.
 Reboot afterwards. To update, run the same line again.
 
+## Stable and test versions
+
+- **`bruma`** is the stable version: the one used and tested on CachyOS with
+  limine. It is the one installed by the command above and it is left as it is.
+- **`bruma-test`** is the test version. It is the same script with extended
+  support for GRUB and systemd-boot (single-quoted values in
+  `/etc/default/grub` and a missing `GRUB_CMDLINE_LINUX_DEFAULT` or
+  `LINUX_OPTIONS`). GRUB, systemd-boot and limine have only been exercised in
+  simulation (editing test files), **not on real hardware**, so do not take it
+  as validated on any other distribution or boot loader.
+
+If `bruma` does not work on your system, you can try the test version:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma-test && bash bruma-test
+```
+
+If it fails too, run `bash bruma-test --verify` and attach the log (see
+[If something fails](#if-something-fails)): it already holds the detail
+needed to fix it in the main version.
+
 ## Usage
 
 Run these from the folder where you downloaded it (`bash bruma ...`):
