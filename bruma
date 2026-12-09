@@ -1377,6 +1377,9 @@ ensure_kernel_headers() {
         [ -n "$kb" ] || continue
         hdr="${kb}-headers"
         pkg_installed "$hdr" && continue
+        # Headers from another package name (custom kernels): what DKMS needs
+        # is /usr/lib/modules/<version>/build.
+        kernel_has_build_dir "$kb" && continue
         if pkg_in_repos "$hdr"; then
             missing+=("$hdr")
         else
@@ -1652,7 +1655,7 @@ detect_power_manager() {
         [ -f "$SYSROOT/power-manager" ] && cat "$SYSROOT/power-manager"
         return 0
     fi
-    for s in tlp auto-cpufreq; do
+    for s in tlp auto-cpufreq tuned; do
         if systemctl is-enabled --quiet "$s" 2>/dev/null || systemctl is-active --quiet "$s" 2>/dev/null; then
             printf '%s\n' "$s"; return 0
         fi
@@ -1728,6 +1731,15 @@ check_target() {
 distro_name() {
     # shellcheck disable=SC1091
     ( . "$SYSROOT/etc/os-release" 2>/dev/null; printf '%s' "${PRETTY_NAME:-${NAME:-unknown}}" ) || echo unknown
+}
+
+# 0 if some installed kernel of this pkgbase has its build directory (headers).
+kernel_has_build_dir() {
+    local d
+    for d in "$SYSROOT"/usr/lib/modules/*/; do
+        [ "$(cat "${d}pkgbase" 2>/dev/null)" = "$1" ] && [ -e "${d}build" ] && return 0
+    done
+    return 1
 }
 
 # pkgbase of every installed kernel (linux, linux-lts, linux-zen...).
@@ -3697,9 +3709,47 @@ finalize_boot() {
     fi
 }
 
+# Kernel parameters a component puts on the command line (for --verify).
+verify_comp_params() {
+    case "$1" in
+        pstate)                   echo "intel_pstate=active" ;;
+        pcie-aspm|pcie-camera-l1) echo "$PCIE_ASPM_PARAMS" ;;
+        hibernate-setup)          echo "resume=" ;;
+        mitigations)              echo "mitigations=off" ;;
+        freezes)                  echo "intel_idle.max_cstate=1" ;;
+    esac
+}
+
+# Why is a configured component not live? Prints one of:
+#   reboot   the generated boot entry already has it and is newer than this
+#            boot: it is enough to reboot (not an error)
+#   regen    the generated boot entry does not have it: the regeneration
+#            (limine-update...) did not run or failed
+#   stale    the entry is older than this boot and has it, yet it is not live
+#            (another entry was booted, e.g. a snapshot)
+#   unknown  cannot tell (not limine, or the entries cannot be read)
+verify_boot_state() {
+    local id="$1" params p f txt="" found=0 booted now
+    params="$(verify_comp_params "$id")"
+    [ -n "$params" ] || { echo unknown; return 0; }
+    case "$BOOTLOADER" in limine|limine-conf) ;; *) echo unknown; return 0 ;; esac
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if txt="$(read_root "$f")"; then found=1; break; fi
+    done <<<"$(limine_conf_files)"
+    [ "$found" -eq 1 ] || { echo unknown; return 0; }
+    for p in $params; do
+        grep -qF -- "$p" <<<"$txt" || { echo regen; return 0; }
+    done
+    now="$(date +%s)"
+    booted=$((now - $(cut -d. -f1 "$SYSROOT/proc/uptime" 2>/dev/null || echo 0)))
+    if [ "$(stat -c %Y "$f" 2>/dev/null || echo 0)" -ge "$booted" ]; then echo reboot
+    else echo stale; fi
+}
+
 # --verify: after rebooting, is what was configured active?
 verify_boot() {
-    local id st rc=0 pend=() miss=() unk=() stopped=()
+    local id st rc=0 pend=() rebt=() miss=() unk=() stopped=()
     local have_sudo=0
     root_n true 2>/dev/null && have_sudo=1
     log "verification of the current boot"
@@ -3733,8 +3783,16 @@ verify_boot() {
         st="$(comp_status_code "$id")"
         case "$st" in
             OK)     ok "$id active" ;;
-            "OK*")  pend+=("$id"); err "$id configured but NOT active in this boot"
-                    verify_hint "$id" ;;
+            "OK*")  case "$(verify_boot_state "$id")" in
+                        reboot) rebt+=("$id"); warn "$id configured; it will be active after rebooting (not an error)"
+                                detail "the boot entry already has it: only a reboot is missing" ;;
+                        regen)  pend+=("$id"); err "$id configured but the boot entry does not have it"
+                                detail "the boot was not regenerated: run $(boot_regen_cmds | tr '\n' ';') and reboot" ;;
+                        stale)  pend+=("$id"); err "$id is in the boot entry but not in this boot"
+                                detail "you may have booted another entry (a snapshot?): reboot and pick the default one" ;;
+                        *)      pend+=("$id"); err "$id configured but NOT active in this boot"
+                                verify_hint "$id" ;;
+                    esac ;;
             "OK?")  unk+=("$id"); detail "$id: configured; without sudo it cannot be confirmed active" ;;
             STOPPED) stopped+=("$id"); err "$id installed but its service is NOT running"
                     [ "$id" = pstate-hook ] && pstate_hook_diag ;;
@@ -3817,6 +3875,8 @@ verify_boot() {
         if pcie_camera_params_live && pcie_camera_l1_live; then
             ok "pcie-camera-l1: ASPM force/powersave and camera L1 active"
             detail "L1 alone does not prove C6; check: sudo turbostat --quiet --Summary --show Pkg%pc6,PkgWatt --interval 10 --num_iterations 2"
+        elif ! pcie_camera_params_live && [[ " ${rebt[*]} " == *" pcie-camera-l1 "* ]]; then
+            detail "pcie-camera-l1: waiting for the reboot (the ASPM parameters are not live yet)"
         else
             stopped+=(pcie-camera-l1)
             err "pcie-camera-l1 is not active: params=$(pcie_camera_params_live && echo yes || echo no), camera L1=$(cat "$PCIE_CAMERA_L1" 2>/dev/null || echo '?')"
@@ -3895,6 +3955,10 @@ verify_boot() {
     echo | _out
     if [ "${#pend[@]}" -gt 0 ] || [ "${#stopped[@]}" -gt 0 ]; then
         rc=1
+    fi
+    if [ "${#rebt[@]}" -gt 0 ]; then
+        rc=1
+        warn "reboot to finish: ${rebt[*]}; then repeat: $SELF --verify"
     fi
     [ "${#miss[@]}" -gt 0 ] && { rc=1; detail "to apply what is missing: $SELF --auto"; }
     if [ "$rc" -eq 0 ]; then
