@@ -637,6 +637,18 @@ root_validate() {
 
 is_interactive() { [ "$AUTO" -eq 0 ] && [ -t 0 ]; }
 
+# Why there is no root credential and what to do (the script asks for the
+# password itself; this only explains when it could not).
+sudo_hint() {
+    if [ "${MBA_ASK_SUDO:-1}" != 1 ]; then
+        echo "sudo is disabled (MBA_ASK_SUDO=0): remove that variable (or set MBA_ASK_SUDO=1) and the script will ask for the password"
+    elif [ ! -t 0 ] && [ -z "${SUDO_ASKPASS:-}" ]; then
+        echo "there is no terminal to ask for the password: run it from a terminal"
+    else
+        echo "the password was not entered: run it again and enter it when asked"
+    fi
+}
+
 # Asks for the credential ONCE (sudo -v: it asks nothing if it is cached and,
 # unlike sudo -n, leaves no "a password is required" in the journal) and keeps
 # it alive until the script ends, so a long run or the 10 s C-state
@@ -686,7 +698,7 @@ ask_root_once() {
     if [ "$ok" -eq 0 ]; then
         sudo_keepalive
     else
-        printf '%s\n' "No password (or no terminal): what only root can read will stay \"unconfirmed\"; run sudo -v first and repeat." >&2
+        printf '%s\n' "No password (or no terminal): what only root can read will stay \"unconfirmed\"; $(sudo_hint)." >&2
     fi
     return 0
 }
@@ -1521,7 +1533,7 @@ read_root() {
     if [ -r "$f" ]; then
         cat "$f" 2>/dev/null && return 0
     fi
-    [ -e "$f" ] || return 3
+    # No -e test: with a root-only parent directory (/boot on vfat) it fails as a user.
     root_n cat "$f" 2>/dev/null && return 0
     return 3
 }
@@ -1548,7 +1560,8 @@ limine_conf_files() {
              "$SYSROOT"/boot/EFI/BOOT/limine.conf "$SYSROOT"/boot/EFI/limine/limine.conf \
              "$SYSROOT"/efi/limine.conf "$SYSROOT"/efi/EFI/BOOT/limine.conf \
              "$SYSROOT"/efi/EFI/limine/limine.conf; do
-        [ -f "$f" ] && printf '%s\n' "$f"
+        # root-only ESP: as a user -f cannot cross /boot; ask with sudo if it is cached.
+        if [ -f "$f" ] || { [ -z "$SYSROOT" ] && root_n test -f "$f" 2>/dev/null; }; then printf '%s\n' "$f"; fi
     done
     return 0
 }
@@ -3733,10 +3746,13 @@ verify_boot_state() {
     params="$(verify_comp_params "$id")"
     [ -n "$params" ] || { echo unknown; return 0; }
     case "$BOOTLOADER" in limine|limine-conf) ;; *) echo unknown; return 0 ;; esac
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        if txt="$(read_root "$f")"; then found=1; break; fi
-    done <<<"$(limine_conf_files)"
+    # /boot (vfat, fmask=0077) is often root-only: look for the files with sudo too.
+    for f in "$SYSROOT"/boot/limine.conf "$SYSROOT"/boot/limine/limine.conf \
+             "$SYSROOT"/boot/EFI/BOOT/limine.conf "$SYSROOT"/boot/EFI/limine/limine.conf \
+             "$SYSROOT"/efi/limine.conf "$SYSROOT"/efi/EFI/BOOT/limine.conf \
+             "$SYSROOT"/efi/EFI/limine/limine.conf; do
+        if txt="$(read_root "$f" 2>/dev/null)" && [ -n "$txt" ]; then found=1; break; fi
+    done
     [ "$found" -eq 1 ] || { echo unknown; return 0; }
     for p in $params; do
         grep -qF -- "$p" <<<"$txt" || { echo regen; return 0; }
@@ -3747,6 +3763,135 @@ verify_boot_state() {
     else echo stale; fi
 }
 
+# Why limine-entry-tool might not pick up the drop-ins: /etc/default/limine is
+# read last and a plain "=" on KERNEL_CMDLINE[default] replaces what they added.
+limine_cmdline_diag() {
+    local f="$LIMINE_DEFAULT" l
+    detail "drop-ins in ${LIMINE_DROPIN_DIR#"$SYSROOT"}: $(ls "$LIMINE_DROPIN_DIR" 2>/dev/null | paste -sd ' ')"
+    [ -r "$f" ] || return 0
+    while IFS= read -r l; do
+        detail "${f#"$SYSROOT"}: $l"
+        if grep -qE '^[[:space:]]*KERNEL_CMDLINE\[[^]]*\][[:space:]]*=' <<<"$l"; then
+            warn "that line uses '=' and cancels the drop-ins (limine-entry-tool reads /etc/default/limine last)"
+            detail "run bruma --auto: it adds the parameters in a marked block of that file (original saved as ${LIMINE_DEFAULT_BAK#"$SYSROOT"})"
+        fi
+    done < <(grep -E '^[[:space:]]*KERNEL_CMDLINE' "$f" 2>/dev/null)
+    if grep -qE '^[[:space:]]*KERNEL_CMDLINE\[[^]d][^]]*\]|^[[:space:]]*KERNEL_CMDLINE\[d[^e]' "$f" 2>/dev/null; then
+        warn "there are KERNEL_CMDLINE[<kernel>] lines for specific kernels: bruma only touches [default]; check that they do not replace it"
+    fi
+}
+
+# --- diagnostic dump of --verify ----------------------------------------------
+# Only when --verify finds something (failure, pending, missing): everything
+# needed to understand why a parameter did not arrive, written to the LOG (not
+# to the screen) so that the log alone is enough to diagnose. Nothing personal:
+# diag_redact masks user name, home, hostname, MAC addresses and e-mails.
+diag_redact() {
+    local u h
+    u="$(id -un 2>/dev/null || true)"
+    h="$(cat /proc/sys/kernel/hostname 2>/dev/null || true)"
+    # Very short names would mangle ordinary words: only mask the longer ones.
+    [ "${#u}" -ge 3 ] || u=""
+    [ "${#h}" -ge 3 ] || h=""
+    sed -E \
+        -e "s#${HOME:-/nonexistent-home}#~#g" \
+        -e 's#/home/[^/[:space:]]+#/home/<user>#g' \
+        -e 's#/run/media/[^/[:space:]]+#/run/media/<user>#g' \
+        -e 's#/run/user/[0-9]+#/run/user/<uid>#g' \
+        -e 's#([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}#<mac>#g' \
+        -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<email>#g' \
+        -e "${u:+s#\\b${u//#/\\#}\\b#<user>#g}" \
+        -e "${h:+s#\\b${h//#/\\#}\\b#<host>#g}" \
+        -e 's/^(.*([Ss]erial|SERIAL)[^=:]*[=:][[:space:]]*).*$/\1<redacted>/'
+}
+diag_title() { logonly ""; logonly "--- $*"; }
+# Writes a file (read with sudo if it is root-only and the credential is cached) to the log.
+diag_file() {
+    local f="$1" txt
+    if txt="$(read_root "$f" 2>/dev/null)"; then
+        logonly "[$f]"
+        printf '%s\n' "$txt" | diag_redact | sed 's/^/    /' >>"$LOG_FILE" 2>/dev/null || true
+    elif [ -e "$f" ] || root_n test -e "$f" 2>/dev/null; then
+        logonly "[$f] exists but cannot be read (root-only: $(sudo_hint))"
+    else
+        logonly "[$f] does not exist"
+    fi
+}
+# Only the command line lines of a file.
+diag_grep() {
+    local f="$1" re="$2" txt
+    if txt="$(read_root "$f" 2>/dev/null)"; then
+        logonly "[$f] lines matching /$re/:"
+        printf '%s\n' "$txt" | grep -iE "$re" | diag_redact | sed 's/^/    /' >>"$LOG_FILE" 2>/dev/null || true
+    else
+        logonly "[$f] cannot be read or does not exist"
+    fi
+}
+verify_diag_dump() {
+    [ -z "$SYSROOT" ] || return 0
+    [ "$LOG_FILE" != /dev/null ] || return 0
+    local f id
+    logonly ""
+    logonly "=================== --verify DIAGNOSTIC DUMP (paths and names redacted) ==================="
+    diag_title "what the script decided"
+    logonly "bootloader=$BOOTLOADER initramfs=$INITRAMFS power_manager=${POWER_MANAGER:-none} root_kind=$ROOT_KIND snapshot_tool=$(snapshot_tool 2>/dev/null)"
+    logonly "firmware loader info: $(loader_info)"
+    logonly "limine_tool_present=$(limine_tool_present && echo yes || echo no) limine_override_src=$(limine_override_src | sed "s|^$SYSROOT||")"
+    logonly "limine.conf files seen: $(limine_conf_files | paste -sd ' ')"
+    logonly "kernels: $(kernel_pkgbases | paste -sd ' ') (running $(uname -r))"
+    logonly "components: $(for id in "${COMP_ORDER[@]}"; do comp_wanted "$id" && printf '%s=%s ' "$id" "$(comp_status_code "$id")"; done)"
+    logonly "boot_cmdline_files: $(boot_cmdline_files | sed "s|^$SYSROOT||" | paste -sd ' ')"
+    logonly "boot_cmdline_tokens: $(boot_cmdline_tokens | tr -s ' \t\n' ' ')"
+    diag_title "kernel command line in use"
+    diag_file /proc/cmdline
+    diag_title "boot configuration ($BOOTLOADER)"
+    case "$BOOTLOADER" in
+        limine|limine-conf)
+            diag_file /etc/default/limine
+            logonly "[drop-ins in ${LIMINE_DROPIN_DIR#"$SYSROOT"}] $(ls -l "$LIMINE_DROPIN_DIR" 2>/dev/null | awk 'NR>1 {print $1, $NF}' | paste -sd ';')"
+            for f in "$LIMINE_DROPIN_DIR"/*.conf /usr/share/limine-entry-tool.d/*.conf; do
+                [ -e "$f" ] && diag_file "$f"
+            done
+            diag_grep /etc/limine-entry-tool.conf '^[[:space:]]*[A-Za-z_]+(\[[^]]*\])?[[:space:]]*\+?='
+            for f in /boot/limine.conf /boot/limine/limine.conf /boot/EFI/BOOT/limine.conf /boot/EFI/limine/limine.conf \
+                     /efi/limine.conf /efi/EFI/BOOT/limine.conf /efi/EFI/limine/limine.conf; do
+                if read_root "$f" >/dev/null 2>&1; then diag_grep "$f" '^/|cmdline|comment'; fi
+            done
+            logonly "/boot: $(stat -c '%a %U:%G' /boot 2>/dev/null) · mount: $(findmnt -no FSTYPE,OPTIONS /boot 2>/dev/null)" ;;
+        grub)
+            diag_file /etc/default/grub
+            for f in /etc/default/grub.d/*.cfg; do [ -e "$f" ] && diag_file "$f"; done
+            diag_grep /boot/grub/grub.cfg '^[[:space:]]*linux' ;;
+        kernel-install|systemd-boot|sdboot-manage)
+            diag_file /etc/kernel/cmdline
+            diag_file /etc/sdboot-manage.conf
+            for f in /boot/loader/entries/*.conf /efi/loader/entries/*.conf /boot/efi/loader/entries/*.conf; do
+                [ -e "$f" ] && diag_grep "$f" '^(title|options)'
+            done
+            logonly "UKIs: $(ls /boot/EFI/Linux /efi/EFI/Linux 2>/dev/null | paste -sd ' ')" ;;
+        refind)
+            diag_file /boot/refind_linux.conf ;;
+        *) logonly "boot loader not recognised: nothing else to dump" ;;
+    esac
+    logonly "bruma kparam state: $(cat "$KPARAM_STATE" 2>/dev/null | paste -sd ';')"
+    diag_title "initramfs ($INITRAMFS)"
+    case "$INITRAMFS" in
+        mkinitcpio)
+            logonly "HOOKS in effect: $(hib_mkinitcpio_hooks 2>/dev/null)"
+            logonly "mkinitcpio.conf.d: $(ls "$MKINITCPIO_CONF_D" 2>/dev/null | paste -sd ' ')"
+            for f in "$MKINITCPIO_CONF_D"/*.conf; do [ -e "$f" ] && diag_file "$f"; done ;;
+        dracut)
+            logonly "dracut.conf.d: $(ls "$SYSROOT/etc/dracut.conf.d" 2>/dev/null | paste -sd ' ')"
+            for f in "$SYSROOT"/etc/dracut.conf.d/*.conf; do [ -e "$f" ] && diag_file "$f"; done ;;
+    esac
+    diag_title "swap, sysctl and resume"
+    logonly "swap: $(awk 'NR>1 {print $1, $2, $3}' /proc/swaps | paste -sd ';') · swappiness live=$(sysctl_get vm.swappiness)"
+    logonly "sysctl differences: $(sysctl_live_diff | paste -sd ' ') · other places that set swappiness: $(swappiness_setters)"
+    diag_file /etc/sysctl.d/99-tuning.conf
+    diag_file /etc/udev/rules.d/31-bruma-zram-swappiness.rules
+    logonly "=================== end of the dump ==================="
+}
+
 # --verify: after rebooting, is what was configured active?
 verify_boot() {
     local id st rc=0 pend=() rebt=() miss=() unk=() stopped=()
@@ -3755,7 +3900,7 @@ verify_boot() {
     log "verification of the current boot"
     if [ "$have_sudo" -eq 0 ] && [ -z "$SYSROOT" ]; then
         detail "no sudo: what only root can read stays \"unconfirmed\""
-        detail "to check everything: sudo -v && $SELF --verify"
+        detail "to check everything: $(sudo_hint)"
         echo | _out
     fi
     detail "cmdline: $(cat "$SYSROOT/proc/cmdline" 2>/dev/null)"
@@ -3787,7 +3932,8 @@ verify_boot() {
                         reboot) rebt+=("$id"); warn "$id configured; it will be active after rebooting (not an error)"
                                 detail "the boot entry already has it: only a reboot is missing" ;;
                         regen)  pend+=("$id"); err "$id configured but the boot entry does not have it"
-                                detail "the boot was not regenerated: run $(boot_regen_cmds | tr '\n' ';') and reboot" ;;
+                                detail "the boot was not regenerated, or limine-entry-tool ignored the drop-in: run $(boot_regen_cmds | tr '\n' ';') and repeat --verify"
+                                [ "$BOOTLOADER" = limine ] && limine_cmdline_diag ;;
                         stale)  pend+=("$id"); err "$id is in the boot entry but not in this boot"
                                 detail "you may have booted another entry (a snapshot?): reboot and pick the default one" ;;
                         *)      pend+=("$id"); err "$id configured but NOT active in this boot"
@@ -3796,7 +3942,11 @@ verify_boot() {
             "OK?")  unk+=("$id"); detail "$id: configured; without sudo it cannot be confirmed active" ;;
             STOPPED) stopped+=("$id"); err "$id installed but its service is NOT running"
                     [ "$id" = pstate-hook ] && pstate_hook_diag ;;
-            MISSING) miss+=("$id"); warn "$id wanted but not applied" ;;
+            MISSING) miss+=("$id"); warn "$id wanted but not applied"
+                    if [ "$id" = sysctl ] && [ -z "$SYSROOT" ]; then
+                        detail "differs from the file now: $(sysctl_live_diff | paste -sd ' ')"
+                        detail "other places that set swappiness: $(swappiness_setters)"
+                    fi ;;
             N/A)    detail "$id: not applicable" ;;
             *)      unk+=("$id"); detail "$id: cannot be checked without sudo" ;;
         esac
@@ -3960,11 +4110,16 @@ verify_boot() {
         rc=1
         warn "reboot to finish: ${rebt[*]}; then repeat: $SELF --verify"
     fi
+    # Something does not add up: leave in the log what is needed to diagnose it.
+    if [ "${#pend[@]}" -gt 0 ] || [ "${#rebt[@]}" -gt 0 ] || [ "${#miss[@]}" -gt 0 ] || [ "${#stopped[@]}" -gt 0 ]; then
+        verify_diag_dump
+        detail "diagnostic details saved in the log (no user name or hostname): $LOG_FILE"
+    fi
     [ "${#miss[@]}" -gt 0 ] && { rc=1; detail "to apply what is missing: $SELF --auto"; }
     if [ "$rc" -eq 0 ]; then
         if [ "${#unk[@]}" -gt 0 ]; then
             ok "everything checkable is active; unconfirmed for lack of sudo: $(printf '%s\n' "${unk[@]}" | awk '!s[$0]++' | paste -sd ' ')"
-            detail "to confirm it: sudo -v && $SELF --verify"
+            detail "to confirm it: $(sudo_hint)"
         else
             ok "everything configured is active"
         fi
@@ -4110,7 +4265,7 @@ sleep_test_run() {
     local have_sudo=0 ans=""
     root_n true 2>/dev/null && have_sudo=1
     if [ "$have_sudo" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-        warn "--test-sleep needs sudo: run sudo -v first"
+        warn "--test-sleep needs sudo: $(sudo_hint)"
         return 0
     fi
     command -v rtcwake >/dev/null 2>&1 || detail "rtcwake not found: you will have to wake the machine by hand"
@@ -4392,8 +4547,32 @@ sysctl_live_diff() {
     done <<<"$(sysctl_content)"
 }
 
+# cachyos-settings (30-zram.rules) sets vm.swappiness from udev when zram0 is
+# initialised, i.e. AFTER systemd-sysctl has read sysctl.d: at every boot it
+# beats 99-tuning.conf. A later rule (31-) sets the value again. Only with zram
+# and only if that rule exists.
+ZRAM_UDEV_FILE="$SYSROOT/etc/udev/rules.d/31-bruma-zram-swappiness.rules"
+zram_udev_needed() {
+    { zram_active || zram_configured; } && [ -e "$SYSROOT/usr/lib/udev/rules.d/30-zram.rules" ]
+}
+zram_udev_content() {
+    cat <<EOF2
+# Generated by $GEN_TAG: runs after 30-zram.rules (cachyos-settings), which sets
+# vm.swappiness when zram0 starts and would otherwise override 99-tuning.conf.
+ACTION=="change", KERNEL=="zram0", ATTR{initstate}=="1", SYSCTL{vm.swappiness}="$SWAPPINESS_ZRAM"
+EOF2
+}
+# Who else sets vm.swappiness (to tell in --verify what is overriding it).
+swappiness_setters() {
+    grep -rlE 'vm\.swappiness|SYSCTL\{vm\.swappiness\}|^[[:space:]]*swappiness' \
+        "$SYSROOT"/usr/lib/sysctl.d "$SYSROOT"/etc/sysctl.d "$SYSROOT"/etc/sysctl.conf \
+        "$SYSROOT"/usr/lib/udev/rules.d "$SYSROOT"/etc/udev/rules.d \
+        "$SYSROOT"/etc/tlp.conf "$SYSROOT"/etc/tlp.d 2>/dev/null | grep -v "^$SYSCTL_FILE\$" | sed "s|^$SYSROOT||" | paste -sd ' '
+}
+
 comp_check_sysctl() {
     content_differs "$SYSCTL_FILE" "$(sysctl_content)" && return 1
+    if zram_udev_needed && content_differs "$ZRAM_UDEV_FILE" "$(zram_udev_content)"; then return 1; fi
     [ -z "$(sysctl_live_diff)" ]
 }
 comp_apply_sysctl() {
@@ -4405,6 +4584,11 @@ comp_apply_sysctl() {
         option_record hardening enabled
     fi
     install_content 644 "$SYSCTL_FILE" "$(sysctl_content)"
+    if zram_udev_needed; then
+        install_content 644 "$ZRAM_UDEV_FILE" "$(zram_udev_content)"
+        [ -z "$SYSROOT" ] && { run_sudo_try udevadm control --reload || true; }
+        detail "udev rule: $(basename "$ZRAM_UDEV_FILE") keeps swappiness after cachyos-settings' 30-zram.rules"
+    fi
     if [ -z "$SYSROOT" ]; then
         run_sudo sysctl -p "$SYSCTL_FILE"
     fi
@@ -4501,6 +4685,10 @@ comp_revert_sysctl() {
     if in_manifest "$SYSCTL_FILE" && [ -f "$SYSCTL_FILE" ]; then
         require_sudo "remove ${SYSCTL_FILE#"$SYSROOT"}"
         remove_installed "$SYSCTL_FILE"
+        if in_manifest "$ZRAM_UDEV_FILE" && [ -f "$ZRAM_UDEV_FILE" ]; then
+            remove_installed "$ZRAM_UDEV_FILE"
+            [ -z "$SYSROOT" ] && { run_sudo_try udevadm control --reload || true; }
+        fi
         ok "sysctl removed (the current values stay until reboot)"
     else
         detail "sysctl: no script file to remove"
@@ -4677,14 +4865,77 @@ comp_revert_fstab() {
 KPARAM_STATE="$STATE_DIR/kparams"
 kparam_dropin() { printf '%s/90-macbook-%s.conf\n' "$LIMINE_DROPIN_DIR" "$1"; }
 
+# limine-entry-tool reads /etc/default/limine LAST. If it sets
+# KERNEL_CMDLINE[default] with a plain "=" (a fixed command line), that replaces
+# whatever the drop-ins added and they have no effect. In that case the
+# parameters go into a marked block of /etc/default/limine with "+=" (which does
+# add). Without "=" (the normal case) the drop-ins are used and the file is not touched.
+LIMINE_DEFAULT_BAK="$LIMINE_DEFAULT.bruma-bak"
+# Prints the file that fixes KERNEL_CMDLINE[default] with a plain "=": the
+# /etc/default/limine itself or a drop-in that loads after ours (name after
+# 90-macbook-). Empty if none does (the normal case: the drop-ins work).
+limine_override_src() {
+    local f b re='^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*='
+    if [ -r "$LIMINE_DEFAULT" ] && grep -qE "$re" "$LIMINE_DEFAULT"; then
+        printf '%s\n' "$LIMINE_DEFAULT"; return 0
+    fi
+    for f in "$LIMINE_DROPIN_DIR"/*.conf; do
+        [ -r "$f" ] || continue
+        b="${f##*/}"
+        [[ "$b" > "90-macbook-" ]] && [[ "$b" != 90-macbook-* ]] || continue
+        if grep -qE "$re" "$f"; then printf '%s\n' "$f"; return 0; fi
+    done
+    return 0
+}
+limine_override() { [ -n "$(limine_override_src)" ]; }
+limine_block_has() { [ -r "$LIMINE_DEFAULT" ] && grep -qxF "# BEGIN bruma $1" "$LIMINE_DEFAULT"; }
+# Sets (params not empty) or removes (params empty) the block of $1 in /etc/default/limine.
+limine_block_set() {
+    local tag="$1" params="${2:-}" tmp
+    [ -f "$LIMINE_DEFAULT" ] || return 0
+    if [ -z "$params" ] && ! limine_block_has "$tag"; then return 0; fi
+    # Already there with the same parameters: leave the file (and its order) alone.
+    if [ -n "$params" ] && awk -v b="# BEGIN bruma $tag" -v e="# END bruma $tag" -v l="KERNEL_CMDLINE[default]+=\" ${params}\"" \
+        '$0 == b { i = 1; next } $0 == e { i = 0 } i && $0 == l { f = 1 } END { exit !f }' "$LIMINE_DEFAULT"; then
+        return 0
+    fi
+    tmp="$(mktemp)"
+    awk -v b="# BEGIN bruma $tag" -v e="# END bruma $tag" \
+        '$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip' "$LIMINE_DEFAULT" >"$tmp"
+    if [ -n "$params" ]; then
+        [ -n "$(tail -c1 "$tmp")" ] && echo >>"$tmp"
+        {
+            echo "# BEGIN bruma $tag"
+            echo "# bruma: this file sets KERNEL_CMDLINE[default] with \"=\", which cancels the drop-ins of /etc/limine-entry-tool.d; this line does add."
+            echo "KERNEL_CMDLINE[default]+=\" ${params}\""
+            echo "# END bruma $tag"
+        } >>"$tmp"
+    fi
+    if ! cmp -s "$tmp" "$LIMINE_DEFAULT"; then
+        show_diff "$LIMINE_DEFAULT" "$tmp"
+        # One copy of the original, made the first time only.
+        [ -e "$LIMINE_DEFAULT_BAK" ] || run_sudo cp -p "$LIMINE_DEFAULT" "$LIMINE_DEFAULT_BAK"
+        backup_file "$LIMINE_DEFAULT"
+        run_sudo install -m644 "$tmp" "$LIMINE_DEFAULT"
+        mark_changed
+        mark_boot_changed
+    fi
+    rm -f "$tmp"
+}
+
 # Files that carry the kernel command line, per boot loader.
 boot_cmdline_files() {
     local f
     case "$BOOTLOADER" in
         limine)
-            for f in "$LIMINE_DEFAULT" "$LIMINE_DROPIN_DIR"/*.conf; do
-                [ -r "$f" ] && printf '%s\n' "$f"
-            done ;;
+            # With "=" in /etc/default/limine the drop-ins do not count: they are cancelled.
+            if limine_override; then
+                [ -r "$LIMINE_DEFAULT" ] && printf '%s\n' "$LIMINE_DEFAULT"
+            else
+                for f in "$LIMINE_DEFAULT" "$LIMINE_DROPIN_DIR"/*.conf; do
+                    [ -r "$f" ] && printf '%s\n' "$f"
+                done
+            fi ;;
         limine-conf)    limine_conf_files ;;
         grub)           printf '%s\n' "$SYSROOT/etc/default/grub" ;;
         sdboot-manage)  printf '%s\n' "$SYSROOT/etc/sdboot-manage.conf" ;;
@@ -4743,7 +4994,7 @@ boot_cmdline_tokens() {
     local f
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        cmdline_awk get x "$BOOTLOADER" <"$f"
+        read_root "$f" 2>/dev/null | cmdline_awk get x "$BOOTLOADER"
     done <<<"$(boot_cmdline_files)"
 }
 
@@ -4771,19 +5022,24 @@ kparam_state_set() {
 
 # Applies op (add|del) for the parameter to all the files of the loader.
 cmdline_edit_all() {
-    local op="$1" param="$2" f tmp
+    local op="$1" param="$2" f tmp cur
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        tmp="$(mktemp)"
-        cmdline_awk "$op" "$param" "$BOOTLOADER" <"$f" >"$tmp"
-        if ! cmp -s "$tmp" "$f"; then
-            show_diff "$f" "$tmp"
+        tmp="$(mktemp)"; cur="$(mktemp)"
+        # The file may be root-only (/boot on vfat with fmask=0077): read it with sudo if the credential is cached.
+        if ! read_root "$f" >"$cur" 2>/dev/null; then
+            warn "cannot read $f (root-only?): $(sudo_hint)"
+            rm -f "$tmp" "$cur"; continue
+        fi
+        cmdline_awk "$op" "$param" "$BOOTLOADER" <"$cur" >"$tmp"
+        if ! cmp -s "$tmp" "$cur"; then
+            [ -r "$f" ] && show_diff "$f" "$tmp"
             backup_file "$f"
             run_sudo install -m644 "$tmp" "$f"
             mark_changed
             mark_boot_changed
         fi
-        rm -f "$tmp"
+        rm -f "$tmp" "$cur"
     done <<<"$(boot_cmdline_files)"
 }
 
@@ -4799,6 +5055,16 @@ kparam_apply() {
     if [ "$BOOTLOADER" = limine ]; then
         local dropin content
         dropin="$(kparam_dropin "$tag")"
+        if limine_override; then
+            warn "$(limine_override_src | sed "s|^$SYSROOT||") fixes KERNEL_CMDLINE[default] with \"=\" and cancels the drop-ins of bruma"
+            detail "'$params' goes into a marked block at the end of that file (copy of the original: ${LIMINE_DEFAULT_BAK#"$SYSROOT"})"
+            limine_block_set "$tag" "$params"
+            [ -f "$dropin" ] && remove_installed "$dropin"
+            ok "$params added in ${LIMINE_DEFAULT#"$SYSROOT"} (block bruma $tag)"
+            return 0
+        fi
+        # The usual case: a block left by an earlier run with "=" goes away.
+        limine_block_set "$tag" ""
         content="KERNEL_CMDLINE[default]+=\" ${params}\""
         if content_differs "$dropin" "$content"; then
             install_content 644 "$dropin" "$content"
@@ -4822,6 +5088,11 @@ kparam_revert() {
         if [ -f "$f" ]; then
             require_sudo "remove '$params' from boot"
             remove_installed "$f"
+            removed=" $params "
+        fi
+        if limine_block_has "$tag"; then
+            require_sudo "remove the bruma $tag block from ${LIMINE_DEFAULT#"$SYSROOT"}"
+            limine_block_set "$tag" ""
             removed=" $params "
         fi
     elif [ "$BOOTLOADER" != unknown ]; then
@@ -5309,7 +5580,7 @@ health_report() {
     if [ "$(id -u)" -eq 0 ]; then sm="$(smartctl -H -A "/dev/$dev" 2>/dev/null)" || true
     else sm="$(root_n smartctl -H -A "/dev/$dev" 2>/dev/null)" || true; fi
     if [ -z "$sm" ]; then
-        detail "SSD:        /dev/$dev — SMART only with sudo (sudo -v and repeat)"
+        detail "SSD:        /dev/$dev — SMART only with sudo ($(sudo_hint))"
         return 0
     fi
     h="$(awk -F': *' '/overall-health|SMART Health Status/ { print $2; exit }' <<<"$sm")"
@@ -7160,12 +7431,17 @@ main() {
         exit 0
     fi
 
-    detect_hardware
-
+    # The password is asked here, BEFORE detecting the hardware and the boot
+    # loader and before any check: a root-only /boot (vfat fmask=0077) can only
+    # be read from then on. ask_root_once keeps the credential alive.
     if [ "$STATUS_ONLY" -eq 1 ] || [ "$VERIFY_BOOT" -eq 1 ]; then
         READ_ONLY=1
         ask_root_once
+    elif [ "$DRY_RUN" -eq 0 ]; then
+        ask_root_once
     fi
+
+    detect_hardware
 
     if [ "$STATUS_ONLY" -eq 1 ]; then
         if [ "$JSON" -eq 1 ]; then
@@ -7178,8 +7454,10 @@ main() {
     fi
 
     if [ "$VERIFY_BOOT" -eq 1 ]; then
-        verify_boot
-        exit $?
+        # "|| exit": a verify that finds problems returns 1 on purpose; without this
+        # the ERR trap logs it as "command returned 1" and looks like a bug.
+        verify_boot || exit $?
+        exit 0
     fi
 
     if [ "$(id -u)" -eq 0 ] && [ -z "$SYSROOT" ]; then
