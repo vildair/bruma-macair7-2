@@ -1567,15 +1567,23 @@ limine_conf_files() {
     done
     return 0
 }
+# 0 if the partition is mounted so that only root can look inside (umask=0077 ESP).
+root_only_dir() { [ -z "$SYSROOT" ] && [ -d "$1" ] && [ ! -x "$1" ] && sudo_validate; }
 sd_entry_files() {
-    local f
-    for f in "$SYSROOT"/boot/loader/entries/*.conf "$SYSROOT"/efi/loader/entries/*.conf \
-             "$SYSROOT"/boot/efi/loader/entries/*.conf; do
-        [ -f "$f" ] && printf '%s\n' "$f"
+    local esp f
+    for esp in "$SYSROOT/boot" "$SYSROOT/efi" "$SYSROOT/boot/efi"; do
+        if root_only_dir "$esp"; then
+            root_n find "$esp/loader/entries" -maxdepth 1 -name '*.conf' 2>/dev/null | sort || true
+        else
+            for f in "$esp"/loader/entries/*.conf; do
+                if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+            done
+        fi
     done
     return 0
 }
 REFIND_CONF="$SYSROOT/boot/refind_linux.conf"
+refind_present() { [ -f "$REFIND_CONF" ] || { root_only_dir "$SYSROOT/boot" && root_n test -f "$REFIND_CONF" 2>/dev/null; }; }
 
 limine_tool_present() {
     { [ -f "$LIMINE_DEFAULT" ] || [ -d "$LIMINE_DROPIN_DIR" ]; } \
@@ -1598,14 +1606,14 @@ detect_bootloader() {
         *systemd-boot*)
             if b="$(sdboot_backend)"; then echo "$b"; return 0; fi ;;
         *rEFInd*|*refind*)
-            if [ -f "$REFIND_CONF" ]; then echo refind; return 0; fi ;;
+            if refind_present; then echo refind; return 0; fi ;;
     esac
     # 2. Without that hint (GRUB does not publish it): by the configuration present.
     if limine_tool_present; then echo limine
     elif [ -f "$SYSROOT/etc/default/grub" ] \
          && { [ -n "$SYSROOT" ] || command -v grub-mkconfig >/dev/null 2>&1; }; then echo grub
     elif b="$(sdboot_backend)"; then echo "$b"
-    elif [ -f "$REFIND_CONF" ]; then echo refind
+    elif refind_present; then echo refind
     elif [ -n "$(limine_conf_files)" ]; then echo limine-conf
     else echo unknown
     fi
@@ -1790,7 +1798,8 @@ phase_preflight() {
     if should_run fan && ! detect_applesmc_fan >/dev/null; then
         if ! mod_loaded applesmc; then
             log "applesmc is not loaded; loading it to detect the fan"
-            run_sudo modprobe applesmc
+            # not fatal: without the fan interface only the fan phase fails
+            ( run_sudo modprobe applesmc ) || warn "could not load applesmc; carrying on"
             local i=0
             while [ "$i" -lt 6 ] && [ "$DRY_RUN" -eq 0 ]; do
                 sleep 0.5
@@ -3660,6 +3669,20 @@ apply_components() {
     return 0
 }
 
+# Without dracut-rebuild: rebuild the images named after the kernel package (the ones
+# the boot entry loads). Plain Arch with dracut needs this: --regenerate-all may
+# pick another output directory, fail there and leave the boot menu untouched.
+dracut_regen_cmds() {
+    local f base kver out=""
+    for f in "$SYSROOT"/usr/lib/modules/*/pkgbase; do
+        [ -r "$f" ] || continue
+        base="$(cat "$f")"; kver="${f%/pkgbase}"; kver="${kver##*/}"
+        hib_file "$SYSROOT/boot/initramfs-$base.img" || continue
+        out+="dracut --force /boot/initramfs-$base.img $kver"$'\n'
+    done
+    if [ -n "$out" ]; then printf '%s' "$out"; else echo "dracut --regenerate-all --force"; fi
+}
+
 # Commands to regenerate boot, one per line, per boot loader and initramfs.
 # limine-update (with mkinitcpio) and kernel-install already rebuild the
 # initramfs: it is not repeated.
@@ -3668,7 +3691,7 @@ boot_regen_cmds() {
     case "$INITRAMFS" in
         mkinitcpio) initrd="mkinitcpio -P" ;;
         dracut)     if command -v dracut-rebuild >/dev/null 2>&1; then initrd="dracut-rebuild"
-                    else initrd="dracut --regenerate-all --force"; fi ;;
+                    else initrd="$(dracut_regen_cmds)"; fi ;;
     esac
     case "$BOOTLOADER" in
         limine)
@@ -4814,6 +4837,8 @@ comp_check_fstab() {
 }
 comp_pending_fstab() {
     [ -z "$SYSROOT" ] || return 1
+    # only "/" can be checked here, and only if fstab is what mounts it
+    awk '!/^[[:space:]]*#/ && $2 == "/" && $4 ~ /(^|,)lazytime(,|$)/ { f = 1 } END { exit !f }' "$FSTAB" 2>/dev/null || return 1
     ! findmnt -no OPTIONS / 2>/dev/null | grep lazytime >/dev/null
 }
 comp_apply_fstab() {
@@ -4912,6 +4937,9 @@ limine_block_set() {
             echo "KERNEL_CMDLINE[default]+=\" ${params}\""
             echo "# END bruma $tag"
         } >>"$tmp"
+    elif [ -f "$LIMINE_DEFAULT_BAK" ] && [ -n "$(tail -c1 "$LIMINE_DEFAULT_BAK")" ] && [ -s "$tmp" ]; then
+        # the original had no final newline: removing the block gives it back that way
+        truncate -s -1 "$tmp"
     fi
     if ! cmp -s "$tmp" "$LIMINE_DEFAULT"; then
         show_diff "$LIMINE_DEFAULT" "$tmp"
@@ -4946,7 +4974,7 @@ boot_cmdline_files() {
                         # (kernel-install-for-dracut, EndeavourOS): it needs the same parameters.
                         [ -f "$SYSROOT/etc/kernel/cmdline_fb" ] && printf '%s\n' "$SYSROOT/etc/kernel/cmdline_fb" ;;
         systemd-boot)   sd_entry_files ;;
-        refind)         [ -f "$REFIND_CONF" ] && printf '%s\n' "$REFIND_CONF" ;;
+        refind)         refind_present && printf '%s\n' "$REFIND_CONF" ;;
     esac
     return 0
 }
@@ -5055,9 +5083,10 @@ cmdline_edit_all() {
             rm -f "$tmp" "$cur"; continue
         fi
         cmdline_awk "$op" "$param" "$BOOTLOADER" <"$cur" >"$tmp"
-        # awk always ends the line with a newline; /etc/kernel/cmdline written without one
-        # (the CachyOS installer does) keeps it that way, so --revert leaves it byte for byte.
-        if [ "$BOOTLOADER" = kernel-install ] && [ -s "$cur" ] && [ -n "$(tail -c1 "$cur")" ] && [ -s "$tmp" ]; then
+        # awk always ends the line with a newline; a file written without one (the CachyOS
+        # installer does that with /etc/kernel/cmdline) keeps it that way, so --revert
+        # leaves it byte for byte.
+        if [ -s "$cur" ] && [ -n "$(tail -c1 "$cur")" ] && [ -s "$tmp" ]; then
             truncate -s -1 "$tmp"
         fi
         if ! cmp -s "$tmp" "$cur"; then
@@ -6647,6 +6676,9 @@ hib_on_err() {
     [ "${HIB_IN_ERR:-0}" = 0 ] || return 0
     HIB_IN_ERR=1
     trap - ERR
+    # A failure inside $( ) or <( ) is for the caller to judge: undoing from a subshell
+    # would roll back half of the setup while the main run carries on.
+    [ "$BASH_SUBSHELL" -le "${HIB_SUBSHELL:-0}" ] || return 0
     err "hibernate-setup: step failed (line $2); undoing what was already done"
     comp_revert_hibernate_setup || warn "hibernate-setup: could not undo everything; run: bash bruma-test --disable hibernate-setup"
 }
@@ -6661,10 +6693,15 @@ hib_swapfile_path() {
     else hib_default_path
     fi
 }
+# Directory of the swapfile, for findmnt: the file itself cannot be looked up
+# without root when its directory is root-only (mode 700).
+hib_dir() { local d="${1%/*}"; printf '%s\n' "${d:-/}"; }
+# 0 if the swapfile exists, also inside a root-only directory.
+hib_file() { [ -f "$1" ] || root_n test -f "$1" 2>/dev/null; }
 # Physical offset (in pages) of the swapfile, for resume_offset=.
 hib_offset() {
     local f="$1"
-    if [ "$(findmnt -no FSTYPE -T "$f" 2>/dev/null)" = btrfs ]; then
+    if [ "$(findmnt -no FSTYPE -T "$(hib_dir "$f")" 2>/dev/null)" = btrfs ]; then
         root_n btrfs inspect-internal map-swapfile -r "$f" 2>/dev/null
     else
         root_n filefrag -v "$f" 2>/dev/null | awk '$1 == "0:" { sub(/\.\.$/, "", $4); print $4; exit }'
@@ -6679,7 +6716,7 @@ hib_resume_params() {
         printf 'resume=UUID=%s\n' "$uuid"
         return 0
     fi
-    uuid="$(findmnt -no UUID -T "$f" 2>/dev/null)"
+    uuid="$(findmnt -no UUID -T "$(hib_dir "$f")" 2>/dev/null)"
     off="$(hib_offset "$f")"
     [ -n "$uuid" ] && [ -n "$off" ] || return 1
     printf 'resume=UUID=%s resume_offset=%s\n' "$uuid" "$off"
@@ -6726,9 +6763,18 @@ hib_unsupported_reason() {
             return 0
         fi
         [ -b "$f" ] && return 0
-        fs="$(findmnt -no FSTYPE -T "$f" 2>/dev/null)"
+        fs="$(findmnt -no FSTYPE -T "$(hib_dir "$f")" 2>/dev/null)"
     else
         fs="$(findmnt -no FSTYPE / 2>/dev/null)"
+        # A smaller swap already active at the script's own path (and not created by it)
+        # must not be taken as the hibernation swapfile.
+        if [ -z "$(hib_state_get path)" ]; then
+            kib="$(awk -v f="$f" '$1 == f { print $3 }' "$HIB_PROC_SWAPS" 2>/dev/null)"
+            if [ -n "$kib" ] && [ "$kib" -lt "$(awk '/^MemTotal:/ { print int($2 * 0.8) }' "$HIB_MEMINFO")" ]; then
+                echo "the existing swap ($f, $((kib / 1024)) MiB) is smaller than the RAM: hibernation could fail; remove it (swapoff, delete the file and its /etc/fstab line) so the script can create one"
+                return 0
+            fi
+        fi
         if [ -z "$(hib_state_get path)" ] && hib_foreign_swap; then
             echo "there is a swap in /etc/fstab that is not active: activate it (swapon) first, or remove the line"
             return 0
@@ -6739,7 +6785,7 @@ hib_unsupported_reason() {
             if ! btrfs filesystem mkswapfile --help >/dev/null 2>&1 && ! hib_using_existing; then
                 echo "this btrfs-progs cannot create swapfiles (needs 6.1 or newer)"; return 0
             fi
-            if [ "$(find "$HIB_SYS_BTRFS/$(findmnt -no UUID -T "${f:-/}" 2>/dev/null)/devices" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" -gt 1 ]; then
+            if [ "$(find "$HIB_SYS_BTRFS/$(findmnt -no UUID -T "$(hib_dir "$f")" 2>/dev/null)/devices" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" -gt 1 ]; then
                 echo "a btrfs spread over several devices cannot hold a swapfile"; return 0
             fi ;;
         ext4|xfs) ;;
@@ -6772,7 +6818,8 @@ hib_mk_files() {
     local d f
     [ -f "$MKINITCPIO_CONF" ] && echo "$MKINITCPIO_CONF"
     for d in "$MKINITCPIO_CONF_D_LIB" "$MKINITCPIO_CONF_D"; do
-        for f in "$d"/*.conf; do [ -f "$f" ] && printf '%s %s\n' "${f##*/}" "$f"; done
+        # "if", not "&&": an empty directory must not make the pipeline fail
+        for f in "$d"/*.conf; do if [ -f "$f" ]; then printf '%s %s\n' "${f##*/}" "$f"; fi; done
     done | sort -k1,1 -k2,2r | awk '!seen[$1]++ { print $2 }' | awk -F/ '{ print $NF " " $0 }' | sort -s -k1,1 | cut -d' ' -f2-
 }
 hib_mkinitcpio_hooks() {
@@ -6850,7 +6897,7 @@ comp_check_hibernate_setup() {
     [ "$LID_SLEEP" != suspend ] || [ -n "$(hib_state_get path)" ] || return 2
     [ -z "$(hib_unsupported_reason "$f")" ] || return 2
     if ! hib_using_existing; then
-        [ -f "$f" ] || return 1
+        hib_file "$f" || return 1
         grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab 2>/dev/null || return 1
     fi
     params="$(hib_resume_params "$f")" || return 3
@@ -6881,7 +6928,7 @@ comp_apply_hibernate_setup() {
         return 1
     fi
     hib_using_existing && existing=1
-    HIB_IN_ERR=0
+    HIB_IN_ERR=0; HIB_SUBSHELL=$BASH_SUBSHELL
     set -E
     trap 'bruma_on_err "$?" "$BASH_COMMAND" "$LINENO"; hib_on_err "$BASH_COMMAND" "$LINENO"' ERR
     f="$(hib_swapfile_path)"; dir="${f%/*}"; [ -n "$dir" ] || dir=/
@@ -6898,8 +6945,9 @@ comp_apply_hibernate_setup() {
     fi
     # 0. A run that stopped half way (older versions kept no state): take over
     # what is there instead of failing.
-    if [ "$existing" -eq 0 ] && [ -z "$(hib_state_get path)" ] && [ -f "$f" ] && [ "$DRY_RUN" -eq 0 ]; then
-        if grep -qs "hibernate-setup creates" "$LOG_DIR"/run-*.log 2>/dev/null; then
+    if [ "$existing" -eq 0 ] && [ -z "$(hib_state_get path)" ] && hib_file "$f" && [ "$DRY_RUN" -eq 0 ]; then
+        # only earlier runs count: the log of this one already has that line
+        if grep -ls "hibernate-setup creates" "$LOG_DIR"/run-*.log 2>/dev/null | grep -qvxF -- "$LOG_FILE"; then
             [ "$fs" = btrfs ] && [ "$dir" != / ] && [ "$(stat -c %i "$dir" 2>/dev/null)" = 256 ] && subvol=1
             grep -qE "^[[:space:]]*$f[[:space:]]+none[[:space:]]+swap" /etc/fstab 2>/dev/null && fstab=1
             warn "found $f from an earlier, interrupted run: taking it over and continuing"
@@ -6916,9 +6964,9 @@ comp_apply_hibernate_setup() {
     # 1. Swapfile.
     if [ "$existing" -eq 1 ]; then
         :
-    elif [ ! -f "$f" ]; then
+    elif ! hib_file "$f"; then
         local avail
-        avail="$(df -k --output=avail "$( [ -d "$dir" ] && echo "$dir" || echo / )" 2>/dev/null | awk 'NR == 2 { print int($1 / 1048576) }')"
+        avail="$(df -k --output=avail "$( [ -d "$dir" ] && echo "$dir" || echo / )" 2>/dev/null | awk 'NR == 2 { print int($1 / 1048576) }')" || avail=""  # root-only directory: df cannot enter it
         if [ -n "$avail" ] && [ "$avail" -lt $((gib + 2)) ]; then
             err "not enough free space for a ${gib} GiB swapfile (${avail} GiB free)"
             bruma_trap_err
@@ -7044,7 +7092,7 @@ comp_revert_hibernate_setup() {
     subvol="$(hib_state_get subvol)"; fstab="$(hib_state_get fstab)"; hook="$(hib_state_get hook)"
     created="$(hib_state_get created)"
     require_sudo "undo hibernate-setup (swapfile $f, resume=, initramfs)"
-    if [ -e "$f" ]; then
+    if hib_file "$f"; then
         params="$(hib_resume_params "$f" || true)"
         [ -n "$params" ] && kparam_revert "$params" hibernate-setup
     fi
@@ -7062,7 +7110,7 @@ comp_revert_hibernate_setup() {
         rm -f "$tmp"
     fi
     if [ "$created" != 0 ]; then
-        [ -f "$f" ] && run_sudo rm -f "$f"
+        if hib_file "$f"; then run_sudo rm -f "$f"; fi
         [ "$subvol" = 1 ] && [ -d "${f%/*}" ] && run_sudo btrfs subvolume delete "${f%/*}"
     else
         detail "the swapfile $f was not created by the script: left in place"
