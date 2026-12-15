@@ -80,64 +80,18 @@ needed to fix it in the main version.
 
 ## Tested on
 
-Three kinds of test, from weakest to strongest:
+- **Real MacBook Air 7,2:** `bruma` (the stable version), with CachyOS and
+  limine, and with Omarchy. The hardware parts (undervolt, C-states, camera,
+  ASPM, WiFi, fan, suspend, hibernation) were only validated there.
+- **Virtual machines (booted for real):** the boot-loader handling and
+  `hibernate-setup` on Arch with GRUB, systemd-boot, rEFInd and limine, mostly
+  with `bruma-test` (the details say what the stable version did there).
+  No Apple hardware is involved.
+- **Simulated only:** other distributions and boot loaders. A simulation or a VM
+  is **not** a validation of that distribution or boot loader on a real machine.
 
-- **Simulated**: the script runs against a fake root (no root, nothing booted)
-  and the result is checked: detection, dry run, that the kernel parameters reach
-  the generated command line, `--verify`, a second run and `--revert`. Only
-  `limine-entry-tool` is run for real; for GRUB and `sdboot-manage` the command
-  line is computed with a model of how they build it.
-- **Booted in a VM**: official Arch Linux cloud image in QEMU/KVM with UEFI,
-  reporting itself as a MacBookAir7,2 with a Broadwell CPU. Each configuration was
-  really booted: `--auto`, reboot, `--verify`, a second `--auto`,
-  `--enable hibernate-setup`, reboot, hibernate and resume, `--revert`, reboot,
-  and a comparison of the boot configuration with the original one.
-- **Real MacBook Air 7,2**: the only way to test the hardware parts (undervolt,
-  C-states, camera, ASPM, WiFi, fan, suspend).
-
-**"Not tested" means exactly that**: it may work, but nobody has seen it work.
-Only `bruma` (the stable version) has been run on a real MacBook, and only on the
-first two rows. `bruma-test` has **not** been run on real hardware.
-
-| Boot loader / initramfs | Real MacBook | Booted in a VM | Simulated |
-|---|---|---|---|
-| CachyOS: limine with `limine-entry-tool` / mkinitcpio | `bruma` works (11.7 up to `c2c7e54`); `bruma-test` not tested | not tested | both pass, with real CachyOS files and the real `limine-entry-tool` |
-| Omarchy: limine + LUKS + btrfs / mkinitcpio | `bruma` works (an earlier 11.7, commits `3f153ea` / `9a5a71e`; the latest not checked); `bruma-test` not tested | not tested | both pass, with real Omarchy files |
-| Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | not tested | not tested | both pass |
-| Arch: limine, hand-written `limine.conf` / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass |
-| Arch: GRUB, double quotes / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass (also with LUKS, and with the real Arch file) |
-| Arch: GRUB without `GRUB_CMDLINE_LINUX_DEFAULT` / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | only `bruma-test` passes |
-| Arch: GRUB, single quotes / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | not simulated on its own; see the next row |
-| EndeavourOS, Garuda: GRUB, single quotes / dracut | not tested | not tested | only `bruma-test` passes (reconstructed profiles) |
-| Arch: GRUB / dracut | not tested | `bruma-test` passes every step; `bruma` fails to regenerate the boot and does not apply the parameters | not simulated |
-| Arch: `sdboot-manage`, double quotes / mkinitcpio | not tested | not tested | both pass |
-| Arch: `sdboot-manage`, single quotes / mkinitcpio | not tested | not tested | only `bruma-test` passes |
-| Arch: systemd-boot, hand-written entries / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | both pass |
-| CachyOS, EndeavourOS, Garuda: systemd-boot with `kernel-install` (`/etc/kernel/cmdline`) / mkinitcpio or dracut | not tested | `bruma-test` passes every step (Arch image); `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass, with real distro files; only `bruma-test` handles a file without final newline or an extra `cmdline_fb` |
-| Arch: rEFInd / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | both pass |
-
-What the VM cannot test: a virtual machine has no Apple hardware, so the script
-runs with `--force` (no Intel HD 6000), the fan phase fails, and the camera,
-trackpad, WiFi, ASPM effect, C-states and `intel_pstate` are not tested. For the
-`bruma` results, loading `applesmc` was faked, because the stable version stops
-without it. The image keeps its boot partition readable only by root; that is why
-`bruma` fails on some rows. CachyOS with `limine-entry-tool` was not booted in a
-VM.
-
-What the simulation cannot test: nothing is booted, and the files of some rows are
-reconstructed, not copied from an installation. The "real distro files" are taken
-from each distribution's packages or public repository (`os-release`,
-`/etc/default/grub` of Arch, `kernel-install-for-dracut`, `garuda-common-settings`,
-Omarchy's `limine-entry-tool` drop-ins and `mkinitcpio.conf.d`, and the format that
-the CachyOS installer writes). What an installer writes at install time is not in
-any package, so the kernel command line of EndeavourOS and Garuda,
-`/etc/kernel/cmdline` and the `os-release` of Omarchy are still reconstructed.
-
-A VM or simulated pass is **not** a validation of that distribution or boot
-loader on a real machine.
-
-If you try `bruma-test` on your own installation and it fails, you can open an
-Issue and attach the log of `bash bruma-test --verify`.
+[Test details](#test-details) has the full table, with what each kind of test
+cannot show. "Not tested" means exactly that: nobody has seen it work.
 
 ## Usage
 
@@ -263,6 +217,67 @@ out and shows the default. The ones you are most likely to change:
   as `/etc/default/limine.bruma-bak` and removes the block when you disable
   the component.
 - It does not guarantee anything: see the warning at the top.
+
+## Test details
+
+Three kinds of test, from weakest to strongest:
+
+- **Simulated**: the script runs against a fake root (no root, nothing booted)
+  and the result is checked: detection, dry run, that the kernel parameters reach
+  the generated command line, `--verify`, a second run and `--revert`. Only
+  `limine-entry-tool` is run for real; for GRUB and `sdboot-manage` the command
+  line is computed with a model of how they build it.
+- **Booted in a VM**: official Arch Linux cloud image in QEMU/KVM with UEFI,
+  reporting itself as a MacBookAir7,2 with a Broadwell CPU. Each configuration was
+  really booted: `--auto`, reboot, `--verify`, a second `--auto`,
+  `--enable hibernate-setup`, reboot, hibernate and resume, `--revert`, reboot,
+  and a comparison of the boot configuration with the original one.
+- **Real MacBook Air 7,2**: the only way to test the hardware parts (undervolt,
+  C-states, camera, ASPM, WiFi, fan, suspend).
+
+**"Not tested" means exactly that**: it may work, but nobody has seen it work.
+Only `bruma` (the stable version) has been run on a real MacBook, and only on the
+first two rows. `bruma-test` has **not** been run on real hardware.
+
+| Boot loader / initramfs | Real MacBook | Booted in a VM | Simulated |
+|---|---|---|---|
+| CachyOS: limine with `limine-entry-tool` / mkinitcpio | `bruma` works (11.7 up to `c2c7e54`); `bruma-test` not tested | not tested | both pass, with real CachyOS files and the real `limine-entry-tool` |
+| Omarchy: limine + LUKS + btrfs / mkinitcpio | `bruma` works (an earlier 11.7, commits `3f153ea` / `9a5a71e`; the latest not checked); `bruma-test` not tested | not tested | both pass, with real Omarchy files |
+| Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | not tested | not tested | both pass |
+| Arch: limine, hand-written `limine.conf` / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass |
+| Arch: GRUB, double quotes / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass (also with LUKS, and with the real Arch file) |
+| Arch: GRUB without `GRUB_CMDLINE_LINUX_DEFAULT` / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | only `bruma-test` passes |
+| Arch: GRUB, single quotes / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | not simulated on its own; see the next row |
+| EndeavourOS, Garuda: GRUB, single quotes / dracut | not tested | not tested | only `bruma-test` passes (reconstructed profiles) |
+| Arch: GRUB / dracut | not tested | `bruma-test` passes every step; `bruma` fails to regenerate the boot and does not apply the parameters | not simulated |
+| Arch: `sdboot-manage`, double quotes / mkinitcpio | not tested | not tested | both pass |
+| Arch: `sdboot-manage`, single quotes / mkinitcpio | not tested | not tested | only `bruma-test` passes |
+| Arch: systemd-boot, hand-written entries / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | both pass |
+| CachyOS, EndeavourOS, Garuda: systemd-boot with `kernel-install` (`/etc/kernel/cmdline`) / mkinitcpio or dracut | not tested | `bruma-test` passes every step (Arch image); `bruma` sets the kernel parameters but `hibernate-setup` fails | both pass, with real distro files; only `bruma-test` handles a file without final newline or an extra `cmdline_fb` |
+| Arch: rEFInd / mkinitcpio | not tested | `bruma-test` passes every step; `bruma` does not apply the parameters | both pass |
+
+What the VM cannot test: a virtual machine has no Apple hardware, so the script
+runs with `--force` (no Intel HD 6000), the fan phase fails, and the camera,
+trackpad, WiFi, ASPM effect, C-states and `intel_pstate` are not tested. For the
+`bruma` results, loading `applesmc` was faked, because the stable version stops
+without it. The image keeps its boot partition readable only by root; that is why
+`bruma` fails on some rows. CachyOS with `limine-entry-tool` was not booted in a
+VM.
+
+What the simulation cannot test: nothing is booted, and the files of some rows are
+reconstructed, not copied from an installation. The "real distro files" are taken
+from each distribution's packages or public repository (`os-release`,
+`/etc/default/grub` of Arch, `kernel-install-for-dracut`, `garuda-common-settings`,
+Omarchy's `limine-entry-tool` drop-ins and `mkinitcpio.conf.d`, and the format that
+the CachyOS installer writes). What an installer writes at install time is not in
+any package, so the kernel command line of EndeavourOS and Garuda,
+`/etc/kernel/cmdline` and the `os-release` of Omarchy are still reconstructed.
+
+A VM or simulated pass is **not** a validation of that distribution or boot
+loader on a real machine.
+
+If you try `bruma-test` on your own installation and it fails, you can open an
+Issue and attach the log of `bash bruma-test --verify`.
 
 ## License
 
