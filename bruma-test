@@ -4979,12 +4979,19 @@ cmdline_awk() {
             r = q[1]; for (i = 2; i <= n; i++) r = r c q[i]
             return r
         }
+        # A variable this script had to add carries a mark, so that removing its
+        # last parameter removes the whole line (unless someone edited it since).
+        function emit(l) {
+            if (op == "del" && (l == "GRUB_CMDLINE_LINUX_DEFAULT=\"\"" mark || l == "LINUX_OPTIONS=\"\"" mark)) return
+            out(l)
+        }
+        BEGIN { mark = " # added by bruma" }
         /^[[:space:]]*#/ { out($0); next }
         mode == "grub" && /^[[:space:]]*GRUB_CMDLINE_LINUX_DEFAULT=/ { seen = 1 }
         mode == "sdboot-manage" && /^[[:space:]]*LINUX_OPTIONS=/ { seen = 1 }
-        mode == "grub" && /^[[:space:]]*GRUB_CMDLINE_LINUX_DEFAULT=/ { out(quoted($0, 1)); next }
+        mode == "grub" && /^[[:space:]]*GRUB_CMDLINE_LINUX_DEFAULT=/ { emit(quoted($0, 1)); next }
         mode == "grub" && op == "get" && /^[[:space:]]*GRUB_CMDLINE_LINUX=/ { quoted($0, 1); next }
-        mode == "sdboot-manage" && /^[[:space:]]*LINUX_OPTIONS=/ { out(quoted($0, 1)); next }
+        mode == "sdboot-manage" && /^[[:space:]]*LINUX_OPTIONS=/ { emit(quoted($0, 1)); next }
         mode == "limine" && /KERNEL_CMDLINE/ { out(quoted($0, 1)); next }
         mode == "refind" && /^[[:space:]]*"/ { out(quoted($0, 2)); next }
         mode == "kernel-install" && !done { done = 1; out(fix($0)); next }
@@ -5000,8 +5007,8 @@ cmdline_awk() {
         END {
             if (mode == "kernel-install" && !done && op == "add") print p
             # The variable is not in the file at all: add it (otherwise nothing would be written).
-            if (op == "add" && !seen && mode == "grub") print "GRUB_CMDLINE_LINUX_DEFAULT=\"" p "\""
-            if (op == "add" && !seen && mode == "sdboot-manage") print "LINUX_OPTIONS=\"" p "\""
+            if (op == "add" && !seen && mode == "grub") print "GRUB_CMDLINE_LINUX_DEFAULT=\"" p "\"" mark
+            if (op == "add" && !seen && mode == "sdboot-manage") print "LINUX_OPTIONS=\"" p "\"" mark
         }'
 }
 
