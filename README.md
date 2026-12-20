@@ -59,7 +59,9 @@ Reboot afterwards. To update, run the same line again.
 
 ## Tested on
 
-- **Real MacBook Air 7,2:** with CachyOS and limine, and with Omarchy. The
+- **Real MacBook Air 7,2:** with CachyOS and limine (every version up to 11.13,
+  including the suspend and hibernation tests), and with Omarchy (an earlier
+  11.7 only). The
   hardware parts (undervolt, C-states, camera, ASPM, WiFi, fan, suspend,
   hibernation) were only validated there.
 - **Virtual machines (booted for real):** the boot-loader handling and
@@ -73,7 +75,8 @@ cannot show. "Not tested" means exactly that: nobody has seen it work.
 
 ## Usage
 
-Run these from the folder where you downloaded it (`bash bruma ...`):
+Run these from the folder where you downloaded it (`bash bruma ...`).
+Run `bash bruma --help` for every option:
 
 | Command | What it does |
 |---|---|
@@ -82,8 +85,10 @@ Run these from the folder where you downloaded it (`bash bruma ...`):
 | `--enable A,B` / `--disable A,B` | Turns components on or off. Your choice is remembered; disabling undoes that component. |
 | `--auto` | No menu and no questions: applies the saved selection or the defaults. |
 | `--debug` | Adds a full trace of every command to the log (same as `BRUMA_DEBUG=1`). Combine it with any other option. |
-| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. It tells "reboot pending" (the boot entry already has it) apart from a real failure (the boot entry does not have it, or another entry was booted). |
-| `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. |
+| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. It tells "reboot pending" (the boot entry already has it) apart from a real failure (the boot entry does not have it, or another entry was booted). If the C-state measure ran on a busy machine it only warns instead of failing. |
+| `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. After hibernating, the MacBook does not wake by itself: press the power button (the RTC alarm only wakes it from suspend). |
+| `--no-snapshot` | Skips the snapper or Timeshift snapshot normally taken before changing anything. |
+| `--version` | Prints the script version. |
 | `--revert` | Removes everything the script installed (it keeps the WiFi configuration unless you add `--revert-wifi`, because without it you have no WiFi after rebooting). |
 
 Whatever needs root, the script asks for your password once, at the start, and
@@ -216,14 +221,15 @@ Three kinds of test, from weakest to strongest:
 
 **"Not tested" means exactly that**: it may work, but nobody has seen it work.
 `bruma` has been run on a real MacBook only on the first two rows.
+Every version up to 11.13 has been run on the real MacBook (CachyOS + limine).
 
 The virtual machines booted the boot-loader and `hibernate-setup` code that is in
-`bruma` since 11.8, before it was merged into this version; `bruma` 11.11 itself
+`bruma` since 11.8, before it was merged into this version; `bruma` 11.13 itself
 has not been booted in a VM. The simulation was run with 11.11.
 
 | Boot loader / initramfs | Real MacBook | Booted in a VM | Simulated |
 |---|---|---|---|
-| CachyOS: limine with `limine-entry-tool` / mkinitcpio | works (11.10, including the suspend and hibernation tests) | not tested | passes, with real CachyOS files and the real `limine-entry-tool` |
+| CachyOS: limine with `limine-entry-tool` / mkinitcpio | works (up to 11.13, including the suspend and hibernation tests) | not tested | passes, with real CachyOS files and the real `limine-entry-tool` |
 | Omarchy: limine + LUKS + btrfs / mkinitcpio | works (an earlier 11.7, commits `3f153ea` / `9a5a71e`; later versions not checked) | not tested | passes, with real Omarchy files |
 | Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | not tested | not tested | passes |
 | Arch: limine, hand-written `limine.conf` / mkinitcpio | not tested | passes every step | passes |
