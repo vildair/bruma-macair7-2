@@ -16,6 +16,9 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.14: --test-sleep=suspend tests only the suspend: it never hibernates, not even
+# with --yes (before, --yes also hibernated); --test-sleep=hibernate, only that.
+#
 # 11.13: --verify no longer says the LTS kernel "cannot be checked without sudo"
 # when it is installed (pipefail + grep -q gave a false negative).
 #
@@ -199,7 +202,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION="11.13"
+SCRIPT_VERSION="11.14"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -463,6 +466,7 @@ STATUS_ONLY=0
 JSON=0
 VERIFY_BOOT=0
 TEST_SLEEP=0
+TEST_SLEEP_KINDS=all    # all | suspend | hibernate (--test-sleep=KIND)
 SLEEP_RAN=0
 PRINT_CONFIG=0
 ENABLE_OPT=""
@@ -493,6 +497,8 @@ Flags:
   --test-sleep       With --verify: really suspends (~20 s, wakes by itself) and, if
                      it is set up, hibernates, after asking (the MacBook does not wake
                      from hibernation by itself: press the power button); saves OK/FAIL.
+                     --test-sleep=suspend tests only the suspend (nothing is powered off,
+                     also with --yes); --test-sleep=hibernate only the hibernation.
   --only A[,B]       Only those phases/components (names or v6 numbers).
   --skip A[,B]       Skips those phases/components.
   --enable A[,B]     Enables components and remembers it (can be repeated).
@@ -548,7 +554,11 @@ parse_args() {
             --status|--list) STATUS_ONLY=1 ;;
             --json)          JSON=1 ;;
             --verify)        VERIFY_BOOT=1 ;;
-            --test-sleep)    VERIFY_BOOT=1; TEST_SLEEP=1 ;;
+            --test-sleep)    VERIFY_BOOT=1; TEST_SLEEP=1; TEST_SLEEP_KINDS=all ;;
+            --test-sleep=*)  VERIFY_BOOT=1; TEST_SLEEP=1; TEST_SLEEP_KINDS="${1#--test-sleep=}"
+                             case "$TEST_SLEEP_KINDS" in all|suspend|hibernate) ;;
+                                 *) echo "--test-sleep=KIND: KIND is all, suspend or hibernate" >&2; exit 1 ;;
+                             esac ;;
             --enable)        ENABLE_OPT="${ENABLE_OPT:+$ENABLE_OPT,}$2"; shift ;;
             --disable)       DISABLE_OPT="${DISABLE_OPT:+$DISABLE_OPT,}$2"; shift ;;
             --optional)      FORCE_MENU=1 ;;
@@ -4334,7 +4344,9 @@ sleep_test_run() {
         return 0
     fi
     command -v rtcwake >/dev/null 2>&1 || detail "rtcwake not found: you will have to wake the machine by hand"
-    if [ "$DRY_RUN" -eq 0 ] && [ "$AUTO" -eq 0 ]; then
+    if [ "$TEST_SLEEP_KINDS" = hibernate ]; then
+        ans=n    # only the hibernation was asked for
+    elif [ "$DRY_RUN" -eq 0 ] && [ "$AUTO" -eq 0 ]; then
         [ -t 0 ] || { warn "--test-sleep asks for confirmation and there is no terminal (--yes skips it)"; return 0; }
         printf 'Suspend the machine now for about 20 s? Save your work first. [y/N] '
         read -r ans || true
@@ -4343,6 +4355,10 @@ sleep_test_run() {
         ans=y
     fi
     [ "$ans" = y ] && { sleep_test_one suspend || true; }
+    if [ "$TEST_SLEEP_KINDS" = suspend ]; then
+        detail "hibernation: not tested (--test-sleep=suspend)"
+        return 0
+    fi
     if [ "$LID_SLEEP" = suspend ]; then
         detail "hibernation: disabled by LID_SLEEP=suspend; not tested"
         return 0
@@ -4379,7 +4395,7 @@ sleep_report() {
     elif [ "${n:-0}" -ge 1 ]; then
         ok "suspend: it worked $n time(s) in this boot (no explicit test yet)"
     else
-        detail "suspend: PENDING, not tested yet: $SELF --verify --test-sleep (suspends for ~20 s)"
+        detail "suspend: PENDING, not tested yet: $SELF --verify --test-sleep=suspend (suspends for ~20 s, powers nothing off)"
     fi
     # hibernation
     if [ "$LID_SLEEP" = suspend ]; then
