@@ -16,6 +16,10 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.12: --test-sleep says the MacBook does not wake from hibernation by itself
+# (press the power button; the RTC alarm only wakes it from suspend); --verify
+# warns instead of failing when the C-state measure ran on a busy machine.
+#
 # 11.11: the coordinator summary counts only the last resume (hibernation too);
 # the system's own hibernation is no longer reported as applied but not ticked.
 #
@@ -192,7 +196,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION="11.11"
+SCRIPT_VERSION="11.12"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -484,7 +488,8 @@ Flags:
   --verify           After rebooting: checks that what was configured is active
                      (including C-states and whether suspend/hibernation were tested).
   --test-sleep       With --verify: really suspends (~20 s, wakes by itself) and, if
-                     it is set up, hibernates, after asking; saves OK/FAIL with the date.
+                     it is set up, hibernates, after asking (the MacBook does not wake
+                     from hibernation by itself: press the power button); saves OK/FAIL.
   --only A[,B]       Only those phases/components (names or v6 numbers).
   --skip A[,B]       Skips those phases/components.
   --enable A[,B]     Enables components and remembers it (can be repeated).
@@ -4344,7 +4349,7 @@ sleep_test_run() {
     ans=y
     if [ "$DRY_RUN" -eq 0 ] && [ "$AUTO" -eq 0 ]; then
         warn "the hibernation test writes the memory to disk and powers the machine off"
-        detail "it should start again by itself after ~90 s; if not, press the power button"
+        detail "press the power button to start it again: the MacBook Air does not wake from hibernation by itself (the RTC alarm only wakes it from suspend)"
         printf 'Hibernate the machine now? Save your work first. [y/N] '
         read -r ans || true
         case "$ans" in y|Y) ans=y ;; *) detail "hibernation test skipped"; ans=n ;; esac
@@ -4531,11 +4536,16 @@ c6_report() {
         detail "without pcie-aspm and the camera in L1 or removed, PC6 is not expected"
         return 0
     fi
-    local pc6 pc7
+    local pc6 pc7 busy=0
+    # Busy machine (a program working): deep C-states are not expected; do not call it an error
+    awk -v n="$(nproc)" '{ exit !($1 > n * 0.5) }' /proc/loadavg && busy=1
     pc6="$(sed -n 's/^Pkg%pc6=//p' <<<"$vals")"; pc7="$(sed -n 's/^Pkg%pc7=//p' <<<"$vals")"
     if [ "${deepest:-0}" -lt 6 ]; then
         if [ "${deepest:-0}" -ge 2 ]; then
             warn "the package does not reach PC6 (deepest PC${deepest}); was there activity? repeat with the machine idle"
+        elif [ "$busy" -eq 1 ]; then
+            warn "the package stays above PC2 but the machine is busy (load $(cut -d' ' -f1 /proc/loadavg)): close programs and repeat idle"
+            return 0
         else
             err "the package stays above PC2; something prevents deep power saving"
             detail "check the coordinator log (journalctl -b -t macbook-pcie) and that the camera is not still on the bus"
