@@ -16,6 +16,9 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.13: --verify no longer says the LTS kernel "cannot be checked without sudo"
+# when it is installed (pipefail + grep -q gave a false negative).
+#
 # 11.12: --test-sleep says the MacBook does not wake from hibernation by itself
 # (press the power button; the RTC alarm only wakes it from suspend); --verify
 # warns instead of failing when the C-state measure ran on a busy machine.
@@ -196,7 +199,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION="11.12"
+SCRIPT_VERSION="11.13"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -1206,7 +1209,9 @@ show_diff() {
 # -lts). Used to avoid adding a redundant linux-lts when the boot menu
 # already has a fallback LTS entry.
 lts_kernel_installed() {
-    pacman -Qq 2>/dev/null | grep -qE '^linux-lts$|^linux-.*-lts$'
+    # Read the whole list first: with pipefail, `grep -q` closing the pipe early
+    # makes pacman die with SIGPIPE and the check fail although the kernel is there.
+    grep -qE '^linux-lts$|^linux-.*-lts$' <<<"$(pacman -Qq 2>/dev/null)"
 }
 
 lts_kernel_name() {
