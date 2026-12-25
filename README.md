@@ -1,269 +1,330 @@
-# bruma-macair7-2
+<div align="center">
 
-Tweaks that make a **13" MacBook Air from 2015 (MacBookAir7,2)** run well on
-an **Arch-based** system. It is a single script, `bruma`,
-that installs what is missing from the repositories and the AUR and applies
-the tweaks.
+# bruma
 
-> [!WARNING]
-> **Early version.** This project is only meant for the MacBookAir7,2 and has
-> only been tested on that machine. It changes system files, kernel
-> parameters, power management and drivers. Use it at your own risk: it comes
-> with **no warranty**, and the authors are not liable for any damage, data
-> loss or unbootable system it may cause (see sections 15 and 16 of the
-> [license](LICENSE)). Make a backup or a snapshot before applying it; you can
-> preview every change with `--dry-run`.
+**Make a 2015 13-inch MacBook Air work properly on Arch-based Linux.**
+
+One script for WiFi, camera, fan, keys, sleep and battery life.
+
+![Model: MacBookAir7,2](https://img.shields.io/badge/model-MacBookAir7%2C2-555555)
+![System: Arch-based](https://img.shields.io/badge/system-Arch--based-1793D1)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2ea44f)](LICENSE)
+
+[Install](#install) · [Commands](#commands) · [Sleep and hibernation](#sleep-and-hibernation) · [Customize](#customize) · [If something fails](#if-something-fails)
+
+</div>
 
 ## What it does
 
-- BCM4360 WiFi (`wl`), FaceTime HD camera (`facetimehd`) and fan (`mbpfan`).
-- Fn keys, lid and UPower.
-- i915 (FBC + IPS), `intel_pstate` and a power profile that follows the charger.
-- Power saving to reach Package C6/C7: ASPM, camera L1, Thunderbolt off,
-  no LTR and trackpad asleep while the screen is off.
-- Suspend and hibernate: closing the lid suspends and, after `HIBERNATE_DELAY`
-  (one hour by default) on battery, hibernates. `wl` and `facetimehd` are
-  unloaded before hibernating.
-- A pacman warning if `wl` or `facetimehd` fail to build for a kernel.
+| Part | What bruma does |
+|---|---|
+| **WiFi** | Installs the `wl` driver for the BCM4360, if WiFi does not work yet. |
+| **Camera** | Installs the `facetimehd` driver for the FaceTime HD camera. |
+| **Fan** | Lets `mbpfan` control it with a curve for this model, unless another app already does. |
+| **Keys** | Sets up brightness, keyboard light, volume and playback keys in Hyprland, niri and Sway. KDE, GNOME and others already handle them. |
+| **Battery life** | Lets the CPU sleep deeper when idle (package C6/C7) and changes the power profile with the charger. |
+| **Lid** | Close it to suspend, open it to wake up. On battery it can also [hibernate](#sleep-and-hibernation) by itself. |
+| **Low battery** | With UPower, shuts down cleanly at 5% instead of losing power at 0%. |
+| **Kernel updates** | Makes pacman warn you if the WiFi or camera driver fails to build. |
 
-## Requirements
+On the test MacBook, with the screen off, two of the tweaks (`ltr-off` and
+`trackpad-idle`) took the CPU package from 1.67 W to 1.03 W.
 
-- A MacBookAir7,2 (13" MacBook Air, early 2015).
-- An Arch-based system with `pacman` and `systemd`, `sudo` (or `doas`), and
-  a network connection.
-- A boot loader where you can add kernel parameters (the script handles
-  limine, GRUB, systemd-boot and rEFInd).
-- For hibernation: a disk swap at least as large as RAM, with `resume=` on
-  the kernel command line, and `mkinitcpio` or `dracut` as the initramfs
-  generator. If you do not have that, `--enable hibernate-setup` sets it up
-  (see [Hibernation](#hibernation)); without it the lid only suspends.
+## Before you start
 
-Everything else is installed by the script itself, from the official
-repositories and, for `mbpfan`, `facetimehd-dkms` and `facetimehd-firmware`,
-from the AUR (it installs `base-devel` and `git` for that, plus the headers of
-every installed kernel for DKMS). Nothing is hosted in this repository except
-the script.
+> [!WARNING]
+> **Early version, only for the MacBookAir7,2 and only tested on it.** It changes
+> system files, kernel parameters, power management and drivers. Make a backup or
+> a snapshot first. Use it at your own risk: there is **no warranty**, and the
+> authors are not liable for any damage, data loss or unbootable system
+> (sections 15 and 16 of the [license](LICENSE)).
+
+**You need:**
+
+- **A MacBookAir7,2.** `cat /sys/class/dmi/id/product_name` prints your model.
+  The 13-inch MacBook Air from 2017 has the same identifier, but bruma has not
+  been tested on it.
+- **An Arch-based system** with `systemd` and `sudo` (or `doas`) that boots with
+  limine, GRUB, systemd-boot or rEFInd.
+- **An internet connection.** If WiFi does not work yet, share your phone's
+  connection over USB for the first run.
+
+**What you will notice with the defaults:**
+
+- **The Thunderbolt port is turned off**, and with it the mini DisplayPort output.
+  If you connect a monitor there, untick `thunderbolt-off` in the menu.
+- **With the screen off, the trackpad sleeps too.** Press a key to turn the
+  screen back on.
+- **On battery the CPU runs without turbo**, to save power (only if you have
+  `power-profiles-daemon`).
 
 ## Install
 
-On the MacBook, as your normal user (not root: the script asks for the
-password when it needs it):
+1. As your normal user, not root, run:
 
-```sh
-curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma && bash bruma
-```
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/vildair/bruma-macair7-2/main/bruma && bash bruma
+   ```
 
-It downloads `bruma` to the current folder and runs it: it detects the
-hardware, shows a menu with the components and only applies what is missing.
-Reboot afterwards. To update, run the same line again.
+   It asks for your password, sets up the hardware and then shows a menu with the
+   rest of the tweaks. Press ENTER to apply the ones that are ticked.
 
-## Tested on
+2. Reboot.
 
-- **Real MacBook Air 7,2:** with CachyOS and limine (every version up to 11.13,
-  including the suspend and hibernation tests), and with Omarchy (an earlier
-  11.7 only). The
-  hardware parts (undervolt, C-states, camera, ASPM, WiFi, fan, suspend,
-  hibernation) were only validated there.
-- **Virtual machines (booted for real):** the boot-loader handling and
-  `hibernate-setup` on Arch with GRUB, systemd-boot, rEFInd and limine.
-  No Apple hardware is involved.
-- **Simulated only:** other distributions and boot loaders. A simulation or a VM
-  is **not** a validation of that distribution or boot loader on a real machine.
+3. Check that everything is active:
 
-[Test details](#test-details) has the full table, with what each kind of test
-cannot show. "Not tested" means exactly that: nobody has seen it work.
+   ```sh
+   bash bruma --verify
+   ```
 
-## Usage
+> [!TIP]
+> To look before you change anything, end the first command with
+> `bash bruma --dry-run --diff` instead of `bash bruma`. It shows every change and
+> makes none.
 
-Run these from the folder where you downloaded it (`bash bruma ...`).
-Run `bash bruma --help` for every option:
+To update, run the first command again: it remembers your choices and only applies
+what is missing. Packages come from the official repositories and, for `mbpfan` and
+the camera, from the AUR. This repository only holds the script.
 
-| Command | What it does |
+## Commands
+
+Run them from the folder where you downloaded `bruma`, for example
+`bash bruma --status`. With no option it shows the menu.
+
+| Option | What it does |
 |---|---|
-| `--dry-run --diff` | Shows what would change, file by file, without touching anything. |
-| `--status` | Detected hardware and the state of every component (`--json` for scripts). |
-| `--enable A,B` / `--disable A,B` | Turns components on or off. Your choice is remembered; disabling undoes that component. |
-| `--auto` | No menu and no questions: applies the saved selection or the defaults. |
-| `--debug` | Adds a full trace of every command to the log (same as `BRUMA_DEBUG=1`). Combine it with any other option. |
-| `--verify` | After rebooting: checks that what was configured is active (including that `resume=` and `resume_offset=` match the swap) and measures for 10 s how deep the CPU sleeps (package PC2..PC10, cores C1..C7), reporting the deepest state reached. It also says whether suspend and hibernation have been tested; "pending" means not yet. It tells "reboot pending" (the boot entry already has it) apart from a real failure (the boot entry does not have it, or another entry was booted). If the C-state measure ran on a busy machine it only warns instead of failing. |
-| `--verify --test-sleep` | Really suspends for ~20 s (and hibernates, if set up) after asking, then checks the kernel log, WiFi and trackpad and stores OK or FAIL with the date. After hibernating, the MacBook does not wake by itself: press the power button (the RTC alarm only wakes it from suspend). `--test-sleep=suspend` tests only the suspend and never hibernates, not even with `--yes`; `--test-sleep=hibernate` tests only the hibernation. |
-| `--no-snapshot` | Skips the snapper or Timeshift snapshot normally taken before changing anything. |
-| `--version` | Prints the script version. |
-| `--revert` | Removes everything the script installed (it keeps the WiFi configuration unless you add `--revert-wifi`, because without it you have no WiFi after rebooting). |
+| `--status` | Shows your hardware and the state of every component. |
+| `--dry-run --diff` | Shows every change without making any. |
+| `--verify` | After a reboot, checks what is really active and measures how deep the CPU sleeps. |
+| `--enable NAME` | Turns a component on. |
+| `--disable NAME` | Turns a component off and undoes its changes. |
+| `--revert` | Undoes everything. Keeps the installed packages and the WiFi configuration. |
 
-Whatever needs root, the script asks for your password once, at the start, and
-keeps it for the whole run (no need to run `sudo -v` first). With
-`MBA_ASK_SUDO=0` it never asks and what only root can read is shown as
-unconfirmed. Before changing anything it takes a snapper or Timeshift snapshot if there is one,
-and it backs up every file it modifies (`/var/backups/bruma`).
+Before the first change it takes a snapper or Timeshift snapshot, if you have one of
+them set up. It also keeps a copy of the system files it changes in
+`/var/backups/bruma`.
 
-## If something fails
+<details>
+<summary><b>More options</b></summary>
 
-Every run writes a log to `~/.local/state/bruma/run-DATE.log` (the last 20
-are kept). It holds the system details, every command with its output and
-exit code and, when something fails, the exact command, the line and the call
-stack. When a run ends with errors the script prints the path of the log. To
-report a failure, open an Issue and attach that file (run again with `--debug`
-for a full trace, or with `--verify` to check what is active). It contains no
-host name or user name.
+<br>
 
-When `--verify` finds something that does not add up, it also writes to the
-log what is needed to diagnose it: the boot configuration
-(`/etc/default/limine`, the `limine-entry-tool` drop-ins, the generated
-`limine.conf` entry, `/etc/kernel/cmdline` or `/etc/default/grub`, depending on
-your boot loader), the kernel command line in use, the effective initramfs
-hooks and what the script decided. User name, host name, MAC addresses and
-e-mails are masked.
-
-## Components
-
-`bash bruma --status` shows them all. Default is on unless stated:
-
-| Component | What it does |
+| Option | What it does |
 |---|---|
-| `zram`, `sysctl` | Compressed swap in RAM if there is none; vm settings for it. On CachyOS it also installs a udev rule so the swappiness is not overridden by `cachyos-settings` at boot. |
-| `i915`, `fstab` | GPU power saving (FBC + IPS); `lazytime` on the root filesystem. |
-| `pstate`, `pstate-hook` | `intel_pstate=active`; turbo and frequency limits per power profile. |
-| `ac-switch` | Power profile changes by itself when you plug or unplug the charger. Not used (nor `pstate-hook`) if `tlp`, `auto-cpufreq` or `tuned` already manage power. |
-| `pcie-aspm` | Forces ASPM at boot: needed for the deep sleep states. |
-| `pcie-camera-l1` | Camera link power saving, restored after every suspend. Excludes `camera-off`. |
-| `ltr-off` | Removes LTR from WiFi and camera so the package reaches PC7. |
-| `trackpad-idle` | Trackpad asleep while the screen is off (experimental). |
-| `thunderbolt-off` | Turns Thunderbolt 2 off. **You lose the Thunderbolt port and the mini DisplayPort output.** |
-| `usb-autosuspend` | Power saving on the internal SD card reader. |
-| `dkms-check` | Pacman warning if `wl` or `facetimehd` fail to build. |
-| `btrfs-scrub`, `smart`, `turbostat` | Monthly btrfs scrub; SSD health in `--status`; C-state report in `--verify`. |
-| `camera-off` (off) | Removes the camera from the bus. **The camera stops working.** |
-| `lts` (off) | Installs a fallback LTS kernel. |
-| `hibernate-setup` (off) | `resume=` and the initramfs hook for hibernation; creates the swapfile if there is no swap. |
-| `undervolt` (off) | CPU/cache -40 mV, GPU -20 mV. Experimental. |
-| `mitigations` (off) | `mitigations=off`: faster, **less secure**. |
-| `hardening` (off) | Security sysctl: restricts BPF, kernel pointers and dmesg. |
-| `wifi-stable` (off) | Reloads `wl` after suspend. |
-| `freezes` (off) | `intel_idle.max_cstate=1`, only if you have real freezes. |
-| `hissing` (off) | PipeWire equalizer for the treble hiss. |
+| `--auto` | No menu and no questions: applies your saved choices, or the defaults. |
+| `--test-sleep` | Tests suspend and hibernation for real. See [Sleep and hibernation](#sleep-and-hibernation). |
+| `--no-snapshot` | Skips the snapshot. |
+| `--revert-wifi` | With `--revert`, also removes the WiFi configuration. You will have no WiFi after rebooting. |
+| `--json` | With `--status`, prints JSON for scripts. |
+| `--debug` | Adds a full trace of every command to the log. |
+| `--version` | Prints the version. |
+| `--help` | Shows every option. |
 
-## Hibernation
+`NAME` can be several components separated by commas, such as `--enable lts,undervolt`.
+With `MBA_ASK_SUDO=0` in front of the command, `--status` and `--verify` do not ask for
+your password and mark as unconfirmed what only root can read.
 
-Closing the lid suspends and, after one hour on battery, hibernates. If the
-system already has a disk swap with `resume=`, nothing else is needed.
-Otherwise the lid only suspends until you run:
+</details>
+
+<details>
+<summary><b>What it changes on your system</b></summary>
+
+<br>
+
+- **System files:** configuration and services in `/etc`, and small scripts in
+  `/usr/local/bin` and `/usr/lib/systemd/system-sleep`.
+- **Kernel parameters:** it adds its own and keeps yours. It does not replace your
+  boot loader. With `limine-entry-tool` they go in `/etc/limine-entry-tool.d/`. If
+  `/etc/default/limine` sets `KERNEL_CMDLINE[default]` with a plain `=`, which cancels
+  those files, it adds a marked block with `+=` at the end of that file and keeps a
+  copy in `/etc/default/limine.bruma-bak`.
+- **Your own files:** it only adds the MacBook keys to your Hyprland, niri or Sway
+  configuration and, if you enable `hissing`, an equalizer to PipeWire.
+- **Packages:** `--revert` does not uninstall them, because they may be yours. It
+  prints the command to remove them.
+
+</details>
+
+## Sleep and hibernation
+
+| With the lid closed | What happens | To wake it up |
+|---|---|---|
+| On the charger | It suspends. | Open the lid. |
+| On battery | It suspends. | Open the lid. |
+| On battery for more than an hour | It hibernates: saves the session to disk and powers off. | Press the power button. |
+
+Hibernation needs a disk swap as large as your RAM. If your system does not have it
+ready, the lid only suspends until you run this once and reboot:
 
 ```sh
 bash bruma --enable hibernate-setup
 ```
 
-- **A swap is already active** (partition or swapfile, at least as large as
-  RAM) but without `resume=`: the script uses it as it is. It only adds
-  `resume=` (and `resume_offset=` for a swapfile) and the resume hook to the
-  initramfs (`mkinitcpio` or `dracut`); it creates and deletes nothing, and
-  `--disable` leaves the swap alone.
-- **There is no disk swap:** it creates a swapfile as large as RAM (on btrfs
-  in its own `/swap` subvolume, left out of snapshots; otherwise `/swapfile`),
-  adds it to `/etc/fstab` and does the same as above. The hook goes after the
-  unlock hooks (`encrypt`, `lvm2`...) and before `filesystems`.
+To try it for real, save your work and run `bash bruma --test-sleep`. It asks first,
+suspends and hibernates the MacBook, and tells you whether each one worked. Use
+`--test-sleep=suspend` or `--test-sleep=hibernate` to test only one.
 
-It backs up every file it changes, `--dry-run` shows the steps first and
-`--disable hibernate-setup` undoes it. If something is not safe it refuses
-and changes nothing, saying why: an unknown boot loader or an initramfs
-generator other than `mkinitcpio`/`dracut`, a root filesystem other than
-btrfs, ext4 or xfs, btrfs spread over several devices, a swap smaller than RAM,
-an encrypted swap with a random key, or a swap in `/etc/fstab` that is not
-active.
+On KDE Plasma, check System Settings > Power Management too, because the desktop
+decides what the lid does.
 
-## Configuration
+<details>
+<summary><b>What <code>hibernate-setup</code> does</b></summary>
 
-Optional. Copy the template with `bash bruma --print-config | sudo tee
-/etc/bruma.conf` (root-owned, mode 644) and edit it; every line is commented
-out and shows the default. The ones you are most likely to change:
+<br>
 
-| Variable | Default | Meaning |
+- **You already have a swap as large as your RAM** (partition or swapfile): it uses it
+  as it is. It only adds `resume=` to the kernel parameters and the resume hook to the
+  initramfs (`mkinitcpio` or `dracut`).
+- **You have no disk swap:** it also creates a swapfile as large as your RAM and adds it
+  to `/etc/fstab`. On btrfs it goes in its own `/swap` subvolume, left out of snapshots.
+  On ext4 and xfs it is `/swapfile`.
+- **Something is not safe:** it changes nothing and tells you why. For example, a swap
+  smaller than your RAM, an encrypted swap with a random key, a swap in `/etc/fstab` that
+  is not active, btrfs on several disks or an unknown boot loader.
+
+`bash bruma --disable hibernate-setup` undoes it, and leaves alone a swap that was
+already there.
+
+</details>
+
+## Customize
+
+Tick or untick components in the menu, or use `--enable` and `--disable`. bruma
+remembers your choices.
+
+<details>
+<summary><b>Components that are on by default</b></summary>
+
+<br>
+
+| Component | What it does |
+|---|---|
+| `pcie-aspm` | Forces PCIe power saving (ASPM) at boot. Without it the CPU never reaches package C6/C7. |
+| `pcie-camera-l1` | Power saving on the camera link, restored after every suspend. |
+| `ltr-off` | Stops the WiFi and the camera from keeping the CPU out of package C7. |
+| `trackpad-idle` | Trackpad asleep while the screen is off. Experimental. |
+| `thunderbolt-off` | Turns Thunderbolt 2 off. **You lose the port and the mini DisplayPort output.** |
+| `usb-autosuspend` | Power saving on the internal SD card reader. |
+| `i915` | Power saving on the GPU (FBC and IPS). |
+| `pstate`, `pstate-hook` | `intel_pstate` in active mode, with turbo and frequency limits for each power profile. |
+| `ac-switch` | Changes the power profile when you plug or unplug the charger. |
+| `zram`, `sysctl` | Compressed swap in RAM, if there is none, and the memory settings for it. |
+| `fstab` | `lazytime` on the filesystems in `/etc/fstab`. |
+| `dkms-check` | Pacman warning if the WiFi or camera driver fails to build. |
+| `btrfs-scrub` | Monthly check of the btrfs filesystem. |
+| `smart` | SSD health in `--status`. |
+| `turbostat` | CPU sleep states in `--verify`. |
+
+`pstate-hook` and `ac-switch` need `power-profiles-daemon`, and are not used if `tlp`,
+`auto-cpufreq` or `tuned` already manage power.
+
+</details>
+
+<details>
+<summary><b>Components that are off by default</b></summary>
+
+<br>
+
+| Component | What it does |
+|---|---|
+| `hibernate-setup` | Sets up [hibernation](#sleep-and-hibernation). |
+| `lts` | Installs an LTS kernel as a fallback. |
+| `undervolt` | CPU and cache at -40 mV, GPU at -20 mV. Experimental. |
+| `camera-off` | Turns the camera off. **It stops working.** Replaces `pcie-camera-l1`. |
+| `wifi-stable` | Reloads the WiFi driver after suspend, if it does not reconnect. |
+| `hissing` | PipeWire equalizer for the treble hiss. |
+| `freezes` | Limits CPU sleep to C1. Only if you have real freezes. |
+| `hardening` | Security settings: restricts BPF, kernel pointers and `dmesg`. |
+| `mitigations` | Turns off the CPU security mitigations. Faster, but **less secure**. |
+
+</details>
+
+<details>
+<summary><b>Settings in <code>/etc/bruma.conf</code></b></summary>
+
+<br>
+
+Optional. This creates the file, with every setting commented out at its default value.
+Edit it and run `bash bruma` again:
+
+```sh
+bash bruma --print-config | sudo tee /etc/bruma.conf
+```
+
+| Setting | Default | What it does |
 |---|---|---|
-| `LID_SLEEP` | `hibernate` | What closing the lid does: `hibernate` (suspend, then hibernate), `suspend` (never hibernate) or `keep` (leave it as it is). |
-| `HIBERNATE_DELAY` | `1h` | Time suspended on battery before hibernating (`30min`, `2h30min`...). |
-| `CHARGE_LIMIT` | empty | Battery charge limit, 50 to 100. |
-| `FN_MODE` | `1` | `1` media keys first, `2` function keys first. |
-| `WAKE_ENABLE` / `WAKE_DISABLE` | `LID0` / `XHC1` | What can wake the machine: opening the lid yes, USB no. |
-| `UNDERVOLT_CPU`, `UNDERVOLT_GPU` | `-40`, `-20` | Offsets in mV, if you enable `undervolt`. |
+| `LID_SLEEP` | `hibernate` | Closing the lid: `hibernate` (suspend, then hibernate), `suspend` (never hibernate) or `keep` (leave your configuration alone). |
+| `HIBERNATE_DELAY` | `1h` | Time on battery before hibernating, such as `30min` or `2h30min`. |
+| `CHARGE_LIMIT` | empty | Battery charge limit, from 50 to 100. |
+| `FN_MODE` | `1` | `1`: media keys first. `2`: F1 to F12 first. |
+| `PROFILE_ON_AC`, `PROFILE_ON_BATTERY` | `balanced`, `power-saver` | Power profile with and without the charger. |
+| `WAKE_ENABLE`, `WAKE_DISABLE` | `LID0`, `XHC1` | What can wake the MacBook: opening the lid can, USB cannot. |
+| `UNDERVOLT_CPU`, `UNDERVOLT_CACHE`, `UNDERVOLT_GPU` | `-40`, `-40`, `-20` | Offsets in mV, if you enable `undervolt`. |
 
-## What it does not do
+</details>
 
-- It is not for other MacBook models or other hardware.
-- It does not uninstall the packages it installed when you revert (they may
-  be yours); it prints the command to remove them.
-- It does not touch your files or your desktop settings, except for adding the
-  Mac key bindings to your Hyprland, niri or Sway configuration.
-- It does not replace your boot loader: it only adds kernel parameters.
-  With `limine-entry-tool` it adds them in drop-ins of
-  `/etc/limine-entry-tool.d/`. If `/etc/default/limine` fixes
-  `KERNEL_CMDLINE[default]` with a plain `=` (which cancels the drop-ins), it
-  adds them in a marked block with `+=` at the end of that file, keeps a copy
-  as `/etc/default/limine.bruma-bak` and removes the block when you disable
-  the component.
-- It does not guarantee anything: see the warning at the top.
+## If something fails
 
-## Test details
+1. Run `bash bruma --verify`. It tells you what is not active and why. If it only asks
+   for a reboot, that is not an error.
+2. Find the log in `~/.local/state/bruma/`. It has every command, its output and the exact
+   line that failed. Your home folder, user name and host name are masked in it.
+3. [Open an issue](https://github.com/vildair/bruma-macair7-2/issues/new) and attach the
+   log. Run bruma again with `--debug` if you want to send a full trace.
 
-Three kinds of test, from weakest to strongest:
+To go back to how your system was, run `bash bruma --revert` or restore the snapshot.
 
-- **Simulated**: the script runs against a fake root (no root, nothing booted)
-  and the result is checked: detection, dry run, that the kernel parameters reach
-  the generated command line, `--verify`, a second run and `--revert`. Only
-  `limine-entry-tool` is run for real; for GRUB and `sdboot-manage` the command
-  line is computed with a model of how they build it.
-- **Booted in a VM**: official Arch Linux cloud image in QEMU/KVM with UEFI,
-  reporting itself as a MacBookAir7,2 with a Broadwell CPU. Each configuration was
-  really booted: `--auto`, reboot, `--verify`, a second `--auto`,
-  `--enable hibernate-setup`, reboot, hibernate and resume, `--revert`, reboot,
-  and a comparison of the boot configuration with the original one.
-- **Real MacBook Air 7,2**: the only way to test the hardware parts (undervolt,
-  C-states, camera, ASPM, WiFi, fan, suspend).
+## Tested on
 
-**"Not tested" means exactly that**: it may work, but nobody has seen it work.
-`bruma` has been run on a real MacBook only on the first two rows.
-Every version up to 11.13 has been run on the real MacBook (CachyOS + limine).
+| Where | What was tested |
+|---|---|
+| **Real MacBook Air** | CachyOS with limine: every version up to 11.14, with suspend and hibernation. Omarchy: only version 11.7. |
+| **Virtual machine** | Boot parameters and hibernation on Arch, with limine, GRUB, systemd-boot and rEFInd. |
+| **Simulation** | Boot parameters on other distributions. Nothing is booted. |
 
-The virtual machines booted the boot-loader and `hibernate-setup` code that is in
-`bruma` since 11.8, before it was merged into this version; `bruma` 11.13 itself
-has not been booted in a VM. The simulation was run with 11.11.
+WiFi, camera, fan, sleep states and undervolt were only tested on the real MacBook. A
+virtual machine or a simulation does not prove that a system works on it.
 
-| Boot loader / initramfs | Real MacBook | Booted in a VM | Simulated |
-|---|---|---|---|
-| CachyOS: limine with `limine-entry-tool` / mkinitcpio | works (up to 11.13, including the suspend and hibernation tests) | not tested | passes, with real CachyOS files and the real `limine-entry-tool` |
-| Omarchy: limine + LUKS + btrfs / mkinitcpio | works (an earlier 11.7, commits `3f153ea` / `9a5a71e`; later versions not checked) | not tested | passes, with real Omarchy files |
-| Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | not tested | not tested | passes |
-| Arch: limine, hand-written `limine.conf` / mkinitcpio | not tested | passes every step | passes |
-| Arch: GRUB, double quotes / mkinitcpio | not tested | passes every step | passes (also with LUKS, and with the real Arch file) |
-| Arch: GRUB without `GRUB_CMDLINE_LINUX_DEFAULT` / mkinitcpio | not tested | passes every step | passes |
-| Arch: GRUB, single quotes / mkinitcpio | not tested | passes every step | not simulated on its own; see the next row |
-| EndeavourOS, Garuda: GRUB, single quotes / dracut | not tested | not tested | passes (reconstructed profiles) |
-| Arch: GRUB / dracut | not tested | passes every step | not simulated |
-| Arch: `sdboot-manage`, double quotes / mkinitcpio | not tested | not tested | passes |
-| Arch: `sdboot-manage`, single quotes / mkinitcpio | not tested | not tested | passes |
-| Arch: systemd-boot, hand-written entries / mkinitcpio | not tested | passes every step | passes |
-| CachyOS, EndeavourOS, Garuda: systemd-boot with `kernel-install` (`/etc/kernel/cmdline`) / mkinitcpio or dracut | not tested | passes every step (Arch image) | passes, with real distro files |
-| Arch: rEFInd / mkinitcpio | not tested | passes every step | passes |
+<details>
+<summary><b>Full test table and its limits</b></summary>
 
-What the VM cannot test: a virtual machine has no Apple hardware, so the script
-runs with `--force` (no Intel HD 6000), the fan phase fails, and the camera,
-trackpad, WiFi, ASPM effect, C-states and `intel_pstate` are not tested.
-CachyOS with `limine-entry-tool` was not booted in a VM.
+<br>
 
-What the simulation cannot test: nothing is booted, and the files of some rows are
-reconstructed, not copied from an installation. The "real distro files" are taken
-from each distribution's packages or public repository (`os-release`,
-`/etc/default/grub` of Arch, `kernel-install-for-dracut`, `garuda-common-settings`,
-Omarchy's `limine-entry-tool` drop-ins and `mkinitcpio.conf.d`, and the format that
-the CachyOS installer writes). What an installer writes at install time is not in
-any package, so the kernel command line of EndeavourOS and Garuda,
-`/etc/kernel/cmdline` and the `os-release` of Omarchy are still reconstructed.
+✅ passed · – not tested
 
-A VM or simulated pass is **not** a validation of that distribution or boot
-loader on a real machine.
+| Boot loader and initramfs | Real MacBook | Virtual machine | Simulation |
+|---|:---:|:---:|:---:|
+| CachyOS: limine with `limine-entry-tool`, mkinitcpio | ✅ up to 11.14 | – | ✅ |
+| Omarchy: limine, LUKS and btrfs, mkinitcpio | ✅ only 11.7 | – | ✅ |
+| Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | – | – | ✅ |
+| Arch: limine with a hand-written `limine.conf`, mkinitcpio | – | ✅ | ✅ |
+| Arch: GRUB, double quotes, mkinitcpio | – | ✅ | ✅ |
+| Arch: GRUB, single quotes, mkinitcpio | – | ✅ | – |
+| Arch: GRUB without `GRUB_CMDLINE_LINUX_DEFAULT`, mkinitcpio | – | ✅ | ✅ |
+| Arch: GRUB, dracut | – | ✅ | – |
+| EndeavourOS, Garuda: GRUB, single quotes, dracut | – | – | ✅ |
+| Arch: systemd-boot with `sdboot-manage`, mkinitcpio | – | – | ✅ |
+| Arch: systemd-boot with hand-written entries, mkinitcpio | – | ✅ | ✅ |
+| CachyOS, EndeavourOS, Garuda: systemd-boot with `kernel-install`, mkinitcpio or dracut | – | ✅ on Arch | ✅ |
+| Arch: rEFInd, mkinitcpio | – | ✅ | ✅ |
+
+**Virtual machine.** Arch cloud image in QEMU/KVM that presents itself as a MacBookAir7,2.
+Each setup went through install, reboot, `--verify`, a second run, hibernation, `--revert`
+and a last reboot. It was done with the code that went into 11.8; later versions have not
+been booted in a virtual machine. There is no Apple hardware in it, so it says nothing about
+WiFi, camera, fan, trackpad or CPU sleep states.
+
+**Simulation.** Done with 11.11 on a fake root folder. It checks detection, dry run, that the
+parameters reach the kernel command line, `--verify`, a second run and `--revert`. Only
+`limine-entry-tool` runs for real; for GRUB and `sdboot-manage` the command line is computed
+the way they build it. Some files come from each distribution's own packages. The rest are
+reconstructed, such as the kernel command line of EndeavourOS and Garuda or the `os-release`
+of Omarchy.
+
+</details>
 
 ## License
 
-GPL-3.0-only (see [`LICENSE`](LICENSE)). The FaceTime HD camera firmware
-(`facetimehd-firmware`) is extracted from an Apple driver when the AUR package
-is built on the machine: it is not in this repository and may not be
-redistributed.
+GPL-3.0-only, see [LICENSE](LICENSE). The camera firmware (`facetimehd-firmware`) is extracted
+from an Apple driver when its AUR package is built on your MacBook. It is not in this
+repository and may not be redistributed.
