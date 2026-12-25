@@ -16,6 +16,10 @@
 # Hardware base + optional components with check/apply/revert.
 # Idempotent: checks before touching anything and only applies what is missing.
 #
+# 11.15: the balanced profile (the one ac-switch picks on the charger) allows
+# 100 % instead of 85 %, and the disk write settings are CachyOS's own
+# (vfs_cache_pressure 50, dirty_background_ratio 3, dirty_ratio 10).
+#
 # 11.14: --test-sleep=suspend tests only the suspend: it never hibernates, not even
 # with --yes (before, --yes also hibernated); --test-sleep=hibernate, only that.
 # The log no longer carries your home folder, user name or host name: they are
@@ -204,7 +208,7 @@ SELF="bash $0"
 # does not treat them as different and rewrite them.
 # Name written in the headers of generated files.
 GEN_TAG="bruma"
-SCRIPT_VERSION="11.14"
+SCRIPT_VERSION="11.15"
 
 # SYSROOT: alternative root to read /proc, /sys and /etc from (tests). Empty = real.
 SYSROOT="${SYSROOT:-}"
@@ -269,16 +273,16 @@ FAN_KNOWN_CONTROLLERS="macfanctld fancontrol coolercontrold fan2go thinkfan nbfc
 # --- sysctl -----------------------------------------------------------------
 SWAPPINESS_ZRAM=180       # with zram active (Arch wiki recommendation)
 SWAPPINESS_DISK=40        # without zram, disk-only swap
-VFS_CACHE_PRESSURE=75
-DIRTY_BACKGROUND_RATIO=5
-DIRTY_RATIO=15
+VFS_CACHE_PRESSURE=50
+DIRTY_BACKGROUND_RATIO=3
+DIRTY_RATIO=10
 
 # --- i915 (Gen8) -------------------------------------------------------------
 I915_OPTS="enable_fbc=1 enable_ips=1"
 
 # --- intel_pstate hook: "no_turbo max_perf_pct min_perf_pct" per profile -----
 PSTATE_PERFORMANCE="0 100 0"
-PSTATE_BALANCED="0 85 15"
+PSTATE_BALANCED="0 100 15"
 PSTATE_POWERSAVER="1 70 10"
 
 # --- ac-switch ----------------------------------------------------------------
