@@ -18,6 +18,8 @@
 #
 # 11.14: --test-sleep=suspend tests only the suspend: it never hibernates, not even
 # with --yes (before, --yes also hibernated); --test-sleep=hibernate, only that.
+# The log no longer carries your home folder, user name or host name: they are
+# masked when the run ends (logs left unmasked are cleaned by the next run).
 #
 # 11.13: --verify no longer says the LTS kernel "cannot be checked without sudo"
 # when it is installed (pipefail + grep -q gave a false negative).
@@ -821,6 +823,9 @@ bruma_on_exit() {
     [ -z "${SUDO_KEEPALIVE_PID:-}" ] || kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
     # release the lock even if a process started by this run still holds the descriptor
     flock -u 9 2>/dev/null || true
+    # last step: with the trace off, nothing writes to the log after this
+    set +x
+    [ "$LOG_FILE" = /dev/null ] || log_sanitize "$LOG_FILE"
     return "$rc"
 }
 # System details at the start of every log. No hostname, user name or
@@ -888,6 +893,11 @@ rotate_logs() {
     # shellcheck disable=SC2012
     old="$(ls -1t "$LOG_DIR"/run-*.log 2>/dev/null | tail -n +$((LOG_KEEP + 1)))" || true
     [ -n "$old" ] && xargs -r rm -f <<<"$old"
+    # A run that never reached its exit cleanup (power off, crash), or an older
+    # version, left its log unmasked. Not while another run holds the lock.
+    if ( flock -n 8 ) 2>/dev/null 8>>"${XDG_RUNTIME_DIR:-/tmp}/bruma.lock"; then
+        for old in "$LOG_DIR"/run-*.log; do log_sanitize "$old"; done
+    fi
     return 0
 }
 
@@ -2348,7 +2358,7 @@ phase_fan() {
         if ! systemctl is-active --quiet mbpfan 2>/dev/null; then
             err "mbpfan does not stay running; handing control back to the SMC"
             run_sudo_try /usr/local/bin/mbpfan-restore-smc.sh || true
-            journalctl -u mbpfan -b -n 15 --no-pager 2>/dev/null | while IFS= read -r l; do detail "$l"; done
+            journalctl -u mbpfan -b -n 15 --no-pager --no-hostname 2>/dev/null | while IFS= read -r l; do detail "$l"; done
             if [ "$FAN_IFACE" = hwmon ]; then
                 detail "applesmc only exposes the hwmon interface ($hw); check that your mbpfan version supports it"
             fi
@@ -3853,23 +3863,47 @@ limine_cmdline_diag() {
 # needed to understand why a parameter did not arrive, written to the LOG (not
 # to the screen) so that the log alone is enough to diagnose. Nothing personal:
 # diag_redact masks user name, home, hostname, MAC addresses and e-mails.
+# It is also run over the whole log when a run ends (log_sanitize).
+# Names that identify nobody and that a log needs to stay readable.
+DIAG_KEEP_NAMES=" arch archlinux cachyos endeavouros garuda omarchy manjaro linux macbook macbookair mac air laptop localhost host user uid email redacted "
 diag_redact() {
-    local u h
+    local u h home re_u="" re_h="" first second
     u="$(id -un 2>/dev/null || true)"
     h="$(cat /proc/sys/kernel/hostname 2>/dev/null || true)"
-    # Very short names would mangle ordinary words: only mask the longer ones.
-    [ "${#u}" -ge 3 ] || u=""
-    [ "${#h}" -ge 3 ] || h=""
-    sed -E \
-        -e "s#${HOME:-/nonexistent-home}#~#g" \
+    # Very short or generic names would mangle ordinary words: not masked on
+    # their own (paths are masked anyway).
+    [ "${#u}" -ge 3 ] && [[ "$DIAG_KEEP_NAMES" != *" ${u,,} "* ]] || u=""
+    [ "${#h}" -ge 3 ] && [[ "$DIAG_KEEP_NAMES" != *" ${h,,} "* ]] || h=""
+    [ -z "$u" ] || re_u="s#\\b${u//#/\\#}\\b#<user>#g"
+    [ -z "$h" ] || re_h="s#\\b${h//#/\\#}\\b#<host>#g"
+    # The longer name first: a host called "<user>-laptop" must go as a whole.
+    if [ "${#h}" -ge "${#u}" ]; then first="$re_h" second="$re_u"; else first="$re_u" second="$re_h"; fi
+    home="${HOME:-}"
+    [[ "$home" == /?* ]] || home=/nonexistent-home
+    # \x01 keeps unit names such as user@1000.service from looking like e-mails.
+    LC_ALL=C sed -E \
+        -e "s#${home}([^A-Za-z0-9_.-]|\$)#~\\1#g" \
         -e 's#/home/[^/[:space:]]+#/home/<user>#g' \
         -e 's#/run/media/[^/[:space:]]+#/run/media/<user>#g' \
         -e 's#/run/user/[0-9]+#/run/user/<uid>#g' \
         -e 's#([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}#<mac>#g' \
+        -e 's#@([A-Za-z0-9_.:\\-]*\.(service|socket|timer|target|mount|slice|scope|device))#\x01\1#g' \
         -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<email>#g' \
-        -e "${u:+s#\\b${u//#/\\#}\\b#<user>#g}" \
-        -e "${h:+s#\\b${h//#/\\#}\\b#<host>#g}" \
+        -e 's#\x01#@#g' \
+        -e "$first" \
+        -e "$second" \
         -e 's/^(.*([Ss]erial|SERIAL)[^=:]*[=:][[:space:]]*).*$/\1<redacted>/'
+}
+# Masks a finished log in place. It keeps its date, which the rotation sorts by.
+log_sanitize() {
+    local f="$1" tmp
+    [ -f "$f" ] && [ -w "$f" ] || return 0
+    tmp="$(mktemp 2>/dev/null)" || return 0
+    if diag_redact <"$f" >"$tmp" 2>/dev/null && [ -s "$tmp" ] && ! cmp -s "$tmp" "$f"; then
+        touch -r "$f" "$tmp" && cat "$tmp" >"$f" && touch -r "$tmp" "$f" || true
+    fi
+    rm -f "$tmp"
+    return 0
 }
 diag_title() { logonly ""; logonly "--- $*"; }
 # Writes a file (read with sudo if it is root-only and the credential is cached) to the log.
@@ -4459,7 +4493,7 @@ resume_report() {
     else
         warn "slow kernel resume: ${last} s the last one (average ${avg} s over ${c})"
         detail "slowest on the way back:"
-        journalctl -k -b -o short-monotonic --no-pager -q 2>/dev/null \
+        journalctl -k -b -o short-monotonic --no-hostname --no-pager -q 2>/dev/null \
             | awk '/ACPI: PM: Low-level resume complete/ { on = 1; next } /PM: suspend exit/ { on = 0 }
                    on' | tail -n 40 | sed 's/^/        /' | grep -iE 'timeout|fail|error|firmware|took' | head -8 \
             | while IFS= read -r l; do detail "$l"; done
