@@ -2,7 +2,7 @@
 
 # bruma
 
-**Make a 2015 13-inch MacBook Air work properly on Arch-based Linux.**
+**Make a 2015/2017 13-inch MacBook Air work properly on Arch-based Linux.**
 
 One script for WiFi, camera, fan, keys, sleep and battery life.
 
