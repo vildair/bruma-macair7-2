@@ -42,8 +42,7 @@ On the test MacBook, with the screen off, two of the tweaks (`ltr-off` and
 **You need:**
 
 - **A MacBookAir7,2.** `cat /sys/class/dmi/id/product_name` prints your model.
-  The 13-inch MacBook Air from 2017 has the same identifier, but bruma has not
-  been tested on it.
+  The 13-inch MacBook Air from 2017 has the same identifier. 
 - **An Arch-based system** with `systemd` and `sudo` (or `doas`) that boots with
   limine, GRUB, systemd-boot or rEFInd.
 - **An internet connection.** If WiFi does not work yet, share your phone's
