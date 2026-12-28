@@ -4,7 +4,7 @@
 #
 # bruma
 #
-# Adapts an Arch-based system to the MacBook Air 2015
+# Adapts an Arch-based system to the MacBook Air 2015/2017
 # (MacBookAir7,2): Intel Broadwell CPU (i5/i7-5xxxU, family 6 model 61),
 # Intel HD 6000 GPU (i915, Gen8), BCM4360 WiFi and FaceTime HD camera.
 #
@@ -7703,7 +7703,7 @@ main() {
         exit 0
     fi
 
-    log "MacBook Air 2015 — v$SCRIPT_VERSION ($(is_interactive && echo interactive || echo automatic))"
+    log "MacBook Air 2015/2017 — v$SCRIPT_VERSION ($(is_interactive && echo interactive || echo automatic))"
     phase_preflight
 
     local p

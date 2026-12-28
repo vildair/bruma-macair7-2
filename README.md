@@ -281,7 +281,7 @@ To go back to how your system was, run `bash bruma --revert` or restore the snap
 | **Virtual machine** | Boot parameters and hibernation on Arch, with limine, GRUB, systemd-boot and rEFInd. |
 | **Simulation** | Boot parameters on other distributions. Nothing is booted. |
 
-WiFi, camera, fan, sleep states and undervolt were only tested on the real MacBook. A
+The real MacBook used for testing is the 2017 13-inch model. WiFi, camera, fan, sleep states and undervolt were only tested on the real MacBook. A
 virtual machine or a simulation does not prove that a system works on it.
 
 <details>
