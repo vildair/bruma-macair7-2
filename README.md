@@ -4,7 +4,7 @@
 
 **Make a 2015/2017 13-inch MacBook Air work properly on Arch-based Linux.**
 
-One script for WiFi, camera, fan, keys, sleep and battery life.
+One script for WiFi, camera, fan, keys, brightness, sleep and battery life.
 
 ![Model: MacBookAir7,2](https://img.shields.io/badge/model-MacBookAir7%2C2-555555)
 ![System: Arch-based](https://img.shields.io/badge/system-Arch--based-1793D1)
@@ -22,8 +22,9 @@ One script for WiFi, camera, fan, keys, sleep and battery life.
 | **Camera** | Installs the `facetimehd` driver for the FaceTime HD camera. |
 | **Fan** | Lets `mbpfan` control it with a curve for this model, unless another app already does. |
 | **Keys** | Sets up brightness, keyboard light, volume and playback keys in Hyprland, niri and Sway. KDE, GNOME and others already handle them. |
-| **Battery life** | Lets the CPU sleep deeper when idle (package C6/C7) and changes the power profile with the charger. |
-| **Lid** | Close it to suspend, open it to wake up. On battery it can also [hibernate](#sleep-and-hibernation) by itself. |
+| **Brightness** | Adjusts the screen and the keyboard light with the light sensor. What you change by hand wins and is remembered. |
+| **Battery life** | Lets the CPU sleep deeper when idle (package C6/C7), saves WiFi power on battery and changes the power profile with the charger. |
+| **Lid and sleep** | Close the lid to suspend, open it to wake up. Wakes faster from a plain suspend. On battery it can also [hibernate](#sleep-and-hibernation) by itself. |
 | **Low battery** | With UPower, shuts down cleanly at 5% instead of losing power at 0%. |
 | **Kernel updates** | Makes pacman warn you if the WiFi or camera driver fails to build. |
 
@@ -54,8 +55,11 @@ On the test MacBook, with the screen off, two of the tweaks (`ltr-off` and
   If you connect a monitor there, untick `thunderbolt-off` in the menu.
 - **With the screen off, the trackpad sleeps too.** Press a key to turn the
   screen back on.
-- **On battery the CPU runs without turbo**, to save power (only if you have
-  `power-profiles-daemon`).
+- **The screen and keyboard brightness change by themselves** with the light around
+  you (needs `python3`). Untick `auto-brightness` if you do not want that.
+- **If you suspend with the lid open**, wake it with a key or the power button.
+- **On battery the CPU turbo is limited to 80 %** (only if you have
+  `power-profiles-daemon`), and some WiFi packets arrive slightly later.
 
 ## Install
 
@@ -163,6 +167,10 @@ To try it for real, save your work and run `bash bruma --test-sleep`. It asks fi
 suspends and hibernates the MacBook, and tells you whether each one worked. Use
 `--test-sleep=suspend` or `--test-sleep=hibernate` to test only one.
 
+If you suspend with the lid open, its sensor does not wake the MacBook, so that it
+does not wake up by itself. Use the keyboard or the power button. This stays so even
+if you close the lid afterwards.
+
 On KDE Plasma, check System Settings > Power Management too, because the desktop
 decides what the lid does.
 
@@ -207,6 +215,10 @@ remembers your choices.
 | `i915` | Power saving on the GPU (FBC and IPS). |
 | `pstate`, `pstate-hook` | `intel_pstate` in active mode, with turbo and frequency limits for each power profile. |
 | `ac-switch` | Changes the power profile when you plug or unplug the charger. |
+| `wifi-powersave` | WiFi power saving on battery, off on the charger. Needs `iw`. |
+| `wake-fast` | Turns off the second CPU core and the SD card reader before a plain suspend so it wakes faster. With hibernation set up, closing the lid is not a plain suspend, so it does nothing then. |
+| `lid-open-sleep` | Suspending with the lid open, only the keyboard or the power button wake it. |
+| `auto-brightness` | Screen and keyboard brightness from the light sensor. Needs `python3`. |
 | `zram`, `sysctl` | Compressed swap in RAM, if there is none, and the memory settings for it. |
 | `fstab` | `lazytime` on the filesystems in `/etc/fstab`. |
 | `dkms-check` | Pacman warning if the WiFi or camera driver fails to build. |
@@ -228,6 +240,7 @@ remembers your choices.
 |---|---|
 | `hibernate-setup` | Sets up [hibernation](#sleep-and-hibernation). |
 | `lts` | Installs an LTS kernel as a fallback. |
+| `sleep-log` | Notes every suspend and wake in `/var/log/bruma-suspension.log`. |
 | `undervolt` | CPU and cache at -40 mV, GPU at -20 mV. Experimental. |
 | `camera-off` | Turns the camera off. **It stops working.** Replaces `pcie-camera-l1`. |
 | `wifi-stable` | Reloads the WiFi driver after suspend, if it does not reconnect. |
@@ -257,7 +270,7 @@ bash bruma --print-config | sudo tee /etc/bruma.conf
 | `CHARGE_LIMIT` | empty | Battery charge limit, from 50 to 100. |
 | `FN_MODE` | `1` | `1`: media keys first. `2`: F1 to F12 first. |
 | `PROFILE_ON_AC`, `PROFILE_ON_BATTERY` | `balanced`, `power-saver` | Power profile with and without the charger. |
-| `WAKE_ENABLE`, `WAKE_DISABLE` | `LID0`, `XHC1` | What can wake the MacBook: opening the lid can, USB cannot. |
+| `WAKE_ENABLE`, `WAKE_DISABLE` | `LID0`, `XHC1` | What can wake the MacBook: opening the lid can, USB cannot. `lid-open-sleep` swaps this while you suspend with the lid open. |
 | `UNDERVOLT_CPU`, `UNDERVOLT_CACHE`, `UNDERVOLT_GPU` | `-40`, `-40`, `-20` | Offsets in mV, if you enable `undervolt`. |
 
 </details>
@@ -277,7 +290,7 @@ To go back to how your system was, run `bash bruma --revert` or restore the snap
 
 | Where | What was tested |
 |---|---|
-| **Real MacBook Air** | CachyOS with limine: every version up to 11.14, with suspend and hibernation. Omarchy: only version 11.7. |
+| **Real MacBook Air** | CachyOS with limine: every version up to 11.14, with suspend and hibernation. Omarchy: only version 11.7. **11.15 and 11.16 have not been tested on it yet.** |
 | **Virtual machine** | Boot parameters and hibernation on Arch, with limine, GRUB, systemd-boot and rEFInd. |
 | **Simulation** | Boot parameters on other distributions. Nothing is booted. |
 
