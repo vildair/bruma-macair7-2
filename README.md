@@ -290,7 +290,7 @@ To go back to how your system was, run `bash bruma --revert` or restore the snap
 
 | Where | What was tested |
 |---|---|
-| **Real MacBook Air** | CachyOS with limine: every version up to 11.14, with suspend and hibernation. Omarchy: only version 11.7. **11.15 and 11.16 have not been tested on it yet.** |
+| **Real MacBook Air** | CachyOS with limine: every version up to 11.16, with suspend and hibernation. Omarchy: only version 11.7. |
 | **Virtual machine** | Boot parameters and hibernation on Arch, with limine, GRUB, systemd-boot and rEFInd. |
 | **Simulation** | Boot parameters on other distributions. Nothing is booted. |
 
@@ -306,7 +306,7 @@ virtual machine or a simulation does not prove that a system works on it.
 
 | Boot loader and initramfs | Real MacBook | Virtual machine | Simulation |
 |---|:---:|:---:|:---:|
-| CachyOS: limine with `limine-entry-tool`, mkinitcpio | ✅ up to 11.14 | – | ✅ |
+| CachyOS: limine with `limine-entry-tool`, mkinitcpio | ✅ up to 11.16 | – | ✅ |
 | Omarchy: limine, LUKS and btrfs, mkinitcpio | ✅ only 11.7 | – | ✅ |
 | Arch: limine with `limine-entry-tool`, mkinitcpio or dracut | – | – | ✅ |
 | Arch: limine with a hand-written `limine.conf`, mkinitcpio | – | ✅ | ✅ |
